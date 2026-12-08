@@ -1,14 +1,11 @@
 #!/usr/bin/env python
 
 import setuptools
-import platform
 
-if (
-    platform.processor() == "arm" or platform.processor() == "i386"
-) and platform.system() == "Darwin":
-    tensorflow_os = "tensorflow>=2.14.0,<=2.15.1"
-else:
-    tensorflow_os = "tensorflow>=2.12.0,<=2.15.1"
+# Keras 2 (TensorFlow 2.12 to 2.15) and Keras 3 (2.16 and newer) are both supported. The upper
+# limit is the newest TensorFlow that the tests have passed on; raise it after they pass on a newer
+# one.
+TENSORFLOW = "tensorflow>=2.12.0,<2.23"
 
 with open("README.md", "r") as fh:
     long_description = fh.read()
@@ -24,19 +21,16 @@ setuptools.setup(
     long_description=long_description,
     long_description_content_type="text/markdown",
     url="https://github.com/Kohulan/DECIMER-Image-Segmentation",
-    packages=setuptools.find_packages(),
+    packages=setuptools.find_packages(exclude=["tests", "tests.*"]),
     license="MIT",
     install_requires=[
-        tensorflow_os,
-        "numpy>=1.2.0",
+        TENSORFLOW,
+        "numpy>=1.22",
         "scikit-image>=0.2.0",
         "pillow",
         "opencv-python",
         "matplotlib",
-        "IPython",
-        "numba",
         "scipy",
-        "requests",
         "pystow",
         # Reads PDF files (Apache-2.0 / BSD-3-Clause); 4.30 to 5.x are tested.
         "pypdfium2>=4.30.0,<6",
@@ -52,6 +46,9 @@ setuptools.setup(
         "Programming Language :: Python :: 3",
         "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
+        "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.13",
+        "Programming Language :: Python :: 3.14",
         "Programming Language :: Python :: 3 :: Only",
         "License :: OSI Approved :: MIT License",
         "Operating System :: OS Independent",
