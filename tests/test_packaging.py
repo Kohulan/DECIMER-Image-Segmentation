@@ -82,3 +82,15 @@ def test_requirements_txt_matches():
 
     assert TENSORFLOW in lines
     assert not {"numba", "ipython", "requests"} & names
+
+
+def test_versions_agree(monkeypatch):
+    import decimer_segmentation
+
+    setup_version = run_setup(monkeypatch)["version"]
+    citation = (REPO_ROOT / "CITATION.cff").read_text().splitlines()
+    citation_version = next(
+        line.split(":", 1)[1].strip().strip("'\"") for line in citation if line.startswith("version:")
+    )
+
+    assert setup_version == decimer_segmentation.__version__ == citation_version == "1.7.0"
