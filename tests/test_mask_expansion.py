@@ -22,36 +22,36 @@ def test_binarize_image():
 
 
 def test_get_seeds():
-    test_image_array = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
-    test_mask_array = np.ones(test_image_array.shape)
-    exclusion_mask = np.zeros(test_image_array.shape)
-    expected_result = []
+    # True is white: the only dark pixel is in the middle, inside the inner 80 % of the mask
+    test_image_array = np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1]], dtype=bool)
+    test_mask_array = np.ones(test_image_array.shape, dtype=bool)
+    exclusion_mask = np.zeros(test_image_array.shape, dtype=bool)
     actual_result = get_seeds(test_image_array, test_mask_array, exclusion_mask)
-    for index in range(len(expected_result)):
-        assert expected_result[index] == actual_result[index]
+    assert actual_result == [(1, 1)]
 
 
 def test_expand_masks():
+    # True is white: the dark object is the two pixels on the left; the seed (x=0, y=0) is in it
     test_image_array = np.array([(False, False, True, True, True)])
-    test_seed_pixels = [(2, 0)]
+    test_seed_pixels = [(0, 0)]
     test_mask_array = np.array([(True, True, False, True, True)])
-    expected_result = np.array([(False, False, True, True, True)])
+    expected_result = np.array([(True, True, False, False, False)])
     actual_result = expand_masks(
         test_image_array,
         test_seed_pixels,
         test_mask_array,
     )
-    assert expected_result.all() == actual_result.all()
+    np.testing.assert_array_equal(actual_result, expected_result)
 
 
 def test_expansion_coordination():
     test_image_array = np.array([(False, False, True, True, True)])
     test_mask_array = np.array([(True, True, False, True, True)])
-    expected_result = np.array([(False, False, True, True, True)])
+    expected_result = np.array([(True, True, False, False, False)])
     actual_result = expansion_coordination(
         test_mask_array, test_image_array, np.zeros(test_image_array.shape, dtype=bool)
     )
-    assert expected_result.all() == actual_result.all()
+    np.testing.assert_array_equal(actual_result, expected_result)
 
 
 def test_detect_horizontal_and_vertical_lines():
@@ -63,6 +63,3 @@ def test_detect_horizontal_and_vertical_lines():
     actual_result = detect_horizontal_and_vertical_lines(~test_image, (2, 2))
     np.testing.assert_array_equal(expected_result, actual_result)
 
-
-def test_complete_structure_mask():
-    pass
