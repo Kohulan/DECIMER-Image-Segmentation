@@ -94,3 +94,25 @@ def create_test_pdf(num_pages: int = 1) -> str:
         pdf_path = f.name
     make_pdf(Path(pdf_path), num_pages)
     return pdf_path
+
+
+def boxes_from_detect(results):
+    """detect_boxes() results made from detect() results: each full-page mask cut to its roi."""
+    import numpy as np
+
+    boxed = []
+    for result in results:
+        rois = np.asarray(result["rois"]).reshape(-1, 4)
+        masks = result["masks"]
+        boxed.append(
+            {
+                "rois": rois,
+                "class_ids": np.asarray(result.get("class_ids", np.ones(len(rois), np.int32))),
+                "scores": np.asarray(result["scores"]),
+                "box_masks": [
+                    masks[y1:y2, x1:x2, index].astype(bool)
+                    for index, (y1, x1, y2, x2) in enumerate(rois)
+                ],
+            }
+        )
+    return boxed

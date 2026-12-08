@@ -26,7 +26,7 @@ import setuptools
 from packaging.requirements import Requirement
 
 from decimer_segmentation import decimer_segmentation as ds
-from tests.helpers import BACKENDS, make_pdf
+from tests.helpers import BACKENDS, boxes_from_detect, make_pdf
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -47,6 +47,9 @@ class FakeModel:
                 "scores": np.zeros((0,), dtype=float),
             }
         ]
+
+    def detect_boxes(self, images):
+        return boxes_from_detect(self.detect(images))
 
 
 @pytest.fixture

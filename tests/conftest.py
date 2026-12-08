@@ -115,10 +115,24 @@ def mock_model_detection(monkeypatch):
 
         return masks, bboxes, scores
 
-    # Patch the get_mrcnn_results function
+    class MockModel:
+        """The same 2 detections as a model; the pipeline asks it for box-sized masks."""
+
+        def detect(self, images, verbose=0):
+            masks, bboxes, scores = mock_get_mrcnn_results(images[0])
+            return [{"masks": masks, "rois": np.array(bboxes), "scores": np.array(scores)}]
+
+        def detect_boxes(self, images):
+            from tests.helpers import boxes_from_detect
+
+            return boxes_from_detect(self.detect(images))
+
+    # Patch the get_mrcnn_results function, and the model the pipeline uses
     import decimer_segmentation.decimer_segmentation as ds
 
     monkeypatch.setattr(ds, "get_mrcnn_results", mock_get_mrcnn_results)
+    model = MockModel()
+    monkeypatch.setattr(ds, "get_model", lambda: model)
 
 
 @pytest.fixture

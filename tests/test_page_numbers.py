@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 
 from decimer_segmentation import decimer_segmentation as ds
-from tests.helpers import BACKENDS, make_structure_pdf
+from tests.helpers import BACKENDS, boxes_from_detect, make_structure_pdf
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -65,6 +65,9 @@ class RedSquareModel:
                 "scores": np.ones(len(labels_found)),
             }
         ]
+
+    def detect_boxes(self, images):
+        return boxes_from_detect(self.detect(images))
 
 
 @pytest.fixture

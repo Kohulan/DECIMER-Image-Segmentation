@@ -40,6 +40,7 @@ import pystow
 import tensorflow as tf
 
 from .optimized_complete_structure import complete_structure_mask
+from .optimized_complete_structure import _expand_box_masks, _tight
 from .mrcnn import model as modellib
 from .mrcnn import visualize
 from .mrcnn import moldetect
@@ -419,17 +420,70 @@ def segment_chemical_structures(
     elif image.shape[2] == 4:
         image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
 
-    # Get masks
+    # Box-sized masks all the way: no (H, W, N) array unless it is drawn
+    result = get_model().detect_boxes([image])[0]
+    items = _page_items(image, result, expand)
+
+    if visualization and len(items) > 0:
+        _visualize_results(image, _items_to_masks(items, image.shape), _items_to_bboxes(items))
+
+    segments, bboxes = _segments_from_items(image, items)
+    return (segments, bboxes) if return_bboxes else segments
+
+
+# The segment and box that 1.7.0 gave for a mask without any pixel.
+def _empty_segment():
+    return np.zeros((1, 1, 4), dtype=np.uint8), (0, 0, 0, 0)
+
+
+def _page_items(image: np.ndarray, result: dict, expand: bool) -> list:
+    """The masks of one page as (tight box, crop) items (None: a mask without pixels).
+
+    `result` is a MaskRCNN.detect_boxes() result. With expand, the masks are expanded and
+    de-duplicated (as get_expanded_masks does); without, they are the model's masks in its order.
+    """
+    rois, box_masks = result["rois"], result["box_masks"]
+    if len(box_masks) == 0:
+        return []
     if expand:
-        masks = get_expanded_masks(image)
-    else:
-        masks, _, _ = get_mrcnn_results(image)
+        max_size = _determine_depiction_size_with_buffer(rois.tolist())
+        return _expand_box_masks(image, rois, box_masks, max_size)
+    return [_tight((y1, x1), mask) for (y1, x1, _, _), mask in zip(rois, box_masks)]
 
-    # Apply masks to extract segments
-    segments, bboxes = apply_masks(image, masks)
 
-    if visualization and len(bboxes) > 0:
-        _visualize_results(image, masks, bboxes)
+def _cutout(image: np.ndarray, box, crop: np.ndarray) -> np.ndarray:
+    """The BGRA segment of `image` at `box`: white (and opaque) where `crop` is False."""
+    y0, x0, y1, x1 = box
+    rgba = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2BGRA)
+    rgba[~crop] = 255
+    return rgba
+
+
+def _items_to_bboxes(items: list) -> list:
+    return [_empty_segment()[1] if item is None else item[0] for item in items]
+
+
+def _items_to_masks(items: list, shape) -> np.ndarray:
+    """Full-page masks (H, W, N) of the items, as apply_masks and the visualization take them."""
+    masks = np.zeros(tuple(shape[:2]) + (len(items),), dtype=bool)
+    for index, item in enumerate(items):
+        if item is not None:
+            (y0, x0, y1, x1), crop = item
+            masks[y0:y1, x0:x1, index] = crop
+    return masks
+
+
+def _segments_from_items(image: np.ndarray, items: list):
+    """Segments and boxes of the items, in reading order, as segment_chemical_structures returns them."""
+    segments, bboxes = [], []
+    for item in items:
+        if item is None:
+            segment, box = _empty_segment()
+        else:
+            box, crop = item
+            segment = _cutout(image, box, crop)
+        segments.append(segment)
+        bboxes.append(box)
 
     # Sort in reading order and filter empty
     if segments:
@@ -444,8 +498,12 @@ def segment_chemical_structures(
             segments, bboxes = list(segments), list(bboxes)
         else:
             segments, bboxes = [], []
+    return segments, bboxes
 
-    return (segments, bboxes) if return_bboxes else segments
+
+def _postprocess_page(image: np.ndarray, result: dict, expand: bool):
+    """(segments, bboxes) of one page from its MaskRCNN.detect_boxes() result."""
+    return _segments_from_items(image, _page_items(image, result, expand))
 
 
 def _visualize_results(
