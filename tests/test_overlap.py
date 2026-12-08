@@ -217,3 +217,49 @@ def test_two_threads_at_once(monkeypatch, file_of):
 
     assert not any(thread.is_alive() for thread in threads)
     assert results == {"a": list(range(1, 9)), "b": list(range(1, 9))}
+
+
+class PagesWithFailingClose:
+    """Two fake pages whose close() raises, like a PDF whose document cannot be closed."""
+
+    def __init__(self):
+        self.pages = iter([(numbered_page(1), 1), (numbered_page(2), 2)])
+        self.closed = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self.pages)
+
+    def close(self):
+        self.closed = True
+        raise RuntimeError("close failed")
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_an_error_and_a_failing_close_raise_without_a_hang(monkeypatch):
+    monkeypatch.setattr(ds, "get_model", lambda: FakeModel())
+    prepare = ds._prepare_image
+
+    def fail_on_page_2(image):
+        if image[0, 0, 0] == 2:
+            raise ValueError("page 2 cannot be prepared")
+        return prepare(image)
+
+    monkeypatch.setattr(ds, "_prepare_image", fail_on_page_2)
+    pages, outcome = PagesWithFailingClose(), []
+
+    def run():
+        try:
+            list(ds._segment_pages(pages, 1, expand=False))
+        except BaseException as error:  # noqa: B036 - recorded for the assertions
+            outcome.append(error)
+
+    caller = threading.Thread(target=run, daemon=True)
+    caller.start()
+    caller.join(timeout=10)
+
+    assert not caller.is_alive(), "the call hangs"
+    assert pages.closed
+    assert [type(error) for error in outcome] == [ValueError]

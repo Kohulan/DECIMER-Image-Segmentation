@@ -574,9 +574,9 @@ def _segment_pages(pages, size: int, expand: bool):
     renderer = threading.Thread(
         target=_render_pages, args=(pages, rendered, stop), name="decimer-render", daemon=True
     )
-    renderer.start()
     postprocessor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="decimer-post")
     pending = collections.deque()
+    renderer.start()
     try:
         for group in _groups(rendered, size):
             results = _detect_group(group, size)
@@ -623,10 +623,15 @@ def _render_pages(pages, rendered: queue.Queue, stop: threading.Event) -> None:
     except BaseException as error:  # noqa: B036 - handed to the calling thread
         final = _Failure(error)
     finally:
-        close = getattr(pages, "close", None)
-        if close is not None:
-            close()  # a PDF document is closed here, in the thread that read it
-        _put_unless_stopped(rendered, final, stop)
+        try:
+            close = getattr(pages, "close", None)
+            if close is not None:
+                close()  # a PDF document is closed here, in the thread that read it
+        except BaseException as error:  # noqa: B036 - handed to the calling thread
+            if final is _END:
+                final = _Failure(error)
+        finally:
+            _put_unless_stopped(rendered, final, stop)  # the caller waits for this item
 
 
 def _groups(rendered: queue.Queue, size: int):
