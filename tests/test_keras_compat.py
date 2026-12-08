@@ -248,3 +248,30 @@ def test_model_config_can_be_serialized(tmp_path):
 
     assert any(layer["name"] == "mrcnn_class_conv1" for layer in config["layers"])
     assert "mrcnn_mask_deconv" in text
+
+
+@pytest.mark.requires_model
+@pytest.mark.slow
+def test_load_weights_exclude_still_rejects_other_mismatched_layers(tmp_path):
+    """As in 1.6.0: a layer that is not excluded and does not fit the file is an error."""
+    model = modellib.MaskRCNN("inference", ThreeClassConfig(), str(tmp_path))
+
+    # mrcnn_mask also differs in shape (3 classes instead of 2) but is not excluded
+    with pytest.raises(ValueError, match="mrcnn_mask"):
+        model.load_weights(
+            weights_path(), by_name=True, exclude=["mrcnn_class_logits", "mrcnn_bbox_fc"]
+        )
+
+
+def test_time_distributed_with_unknown_inner_dimensions():
+    """A dimension after the ROI axis that is unknown while the model is built is read at run time."""
+    rng = np.random.default_rng(1)
+    inner = KL.Conv2D(4, (3, 3), padding="same")
+    symbolic = KL.Input((5, None, None, 8))
+    output = modellib.TimeDistributed(inner)(symbolic)  # must not fail on the None dimensions
+    assert output.shape[1] == 5
+
+    inputs = rng.standard_normal((2, 5, 7, 7, 8)).astype(np.float32)
+    ours = np.asarray(modellib.TimeDistributed(inner)(inputs))
+    keras = np.asarray(KL.TimeDistributed(inner)(inputs))
+    np.testing.assert_allclose(ours, keras, rtol=0, atol=1e-6)

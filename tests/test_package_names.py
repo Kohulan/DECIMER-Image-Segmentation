@@ -121,3 +121,18 @@ print(json.dumps([str(w.message) for w in caught if issubclass(w.category, Depre
     messages = json.loads(run_fresh(script, tmp_path).strip().splitlines()[-1])
 
     assert any("complete_structure" in message for message in messages), messages
+
+
+def test_old_module_attribute_warns_where_it_is_used(tmp_path):
+    """Default warning filters show DeprecationWarnings only when the warning points at __main__."""
+    env = dict(os.environ, PYTHONPATH=str(REPO_ROOT), TF_CPP_MIN_LOG_LEVEL="3")
+    env.pop("PYTHONWARNINGS", None)
+    completed = subprocess.run(
+        [sys.executable, "-c",
+         "import decimer_segmentation as ds\nds.complete_structure.binarize_image\n"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=600,
+    )
+
+    assert completed.returncode == 0, completed.stderr[-3000:]
+    assert "DeprecationWarning" in completed.stderr
+    assert "complete_structure" in completed.stderr

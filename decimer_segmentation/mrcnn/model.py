@@ -97,11 +97,16 @@ class TimeDistributed(KL.Layer):
         return cls(layer, **config)
 
     def call(self, inputs, training=None):
-        shape = tf.shape(inputs)
-        x = tf.reshape(inputs, [-1] + list(inputs.shape[2:]))
+        x = tf.reshape(inputs, [-1] + _dimensions(inputs)[2:])
         y = self.layer(x, training=training)
-        rois = inputs.shape[1] if inputs.shape[1] is not None else shape[1]
-        return tf.reshape(y, [shape[0], rois] + list(y.shape[1:]))
+        outer = _dimensions(inputs)[:2]
+        return tf.reshape(y, outer + _dimensions(y)[1:])
+
+
+def _dimensions(tensor):
+    """The shape of `tensor`: the static size where it is known, else the size at run time."""
+    dynamic = tf.shape(tensor)
+    return [size if size is not None else dynamic[i] for i, size in enumerate(tensor.shape)]
 
 
 def compute_backbone_shapes(config, image_shape: Tuple[int, ...]) -> np.ndarray:
@@ -1155,6 +1160,9 @@ class MaskRCNN:
         if not exclude:
             self.keras_model.load_weights(filepath, by_name=by_name)
         else:
+            # skip_mismatch below is for the excluded layers only: as in 1.6.0, a layer that is
+            # not excluded and does not fit the file is an error, not a silent partial load.
+            self._check_shapes_match_file(filepath, exclude)
             # names that are not layers of this model are ignored, as before
             kept = {
                 layer.name: layer.get_weights()
@@ -1166,6 +1174,32 @@ class MaskRCNN:
                 self.keras_model.get_layer(name).set_weights(weights)
 
         self.set_log_dir(filepath)
+
+    def _check_shapes_match_file(self, filepath: str, exclude: List[str]) -> None:
+        """Raise ValueError if a layer outside `exclude` has other weight shapes than the file."""
+        import h5py
+
+        def names(values):
+            return [v.decode() if isinstance(v, bytes) else v for v in values]
+
+        with h5py.File(filepath, "r") as handle:
+            group = handle
+            if "layer_names" not in handle.attrs and "model_weights" in handle:
+                group = handle["model_weights"]
+            stored_layers = set(names(group.attrs["layer_names"]))
+            for layer in self.keras_model.layers:
+                if layer.name in exclude or layer.name not in stored_layers or not layer.weights:
+                    continue
+                stored = group[layer.name]
+                file_shapes = sorted(
+                    tuple(stored[name].shape) for name in names(stored.attrs["weight_names"])
+                )
+                model_shapes = sorted(tuple(weight.shape) for weight in layer.weights)
+                if file_shapes != model_shapes:
+                    raise ValueError(
+                        f"Layer {layer.name!r} has weight shapes {model_shapes}, but the file "
+                        f"{filepath} has {file_shapes}. Add it to `exclude` to skip it."
+                    )
 
     def set_log_dir(self, model_path: Optional[str] = None) -> None:
         """Set log directory."""

@@ -50,6 +50,14 @@ def __getattr__(name):
 
         return get_model()
     if name == "complete_structure":
+        # The module's own warning points at importlib, where default filters hide it; warn here
+        # too, so that it points at the code that uses the old module.
+        _warnings.warn(
+            "decimer_segmentation.complete_structure is the old mask expansion and will be "
+            "removed; the pipeline uses decimer_segmentation.optimized_complete_structure",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         # import_module, not `from . import ...`: that asks this __getattr__ again, forever
         return _importlib.import_module(f"{__name__}.complete_structure")
     if name in _OLD_MODULE_NAMES:
