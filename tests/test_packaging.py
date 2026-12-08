@@ -94,3 +94,39 @@ def test_versions_agree(monkeypatch):
     )
 
     assert setup_version == decimer_segmentation.__version__ == citation_version == "1.7.0"
+
+
+def matrix_row_packages(name):
+    """The `packages` value of one row of the CI test matrix (read as text: no YAML library)."""
+    lines = (REPO_ROOT / ".github" / "workflows" / "check_errors_and_test.yml").read_text().splitlines()
+    start = lines.index(f"          - name: {name}")
+    for line in lines[start + 1:start + 4]:
+        if line.strip().startswith("packages:"):
+            return line.split(":", 1)[1].strip().strip('"')
+    raise AssertionError(f"no packages line in the {name} row")
+
+
+def test_ci_runs_the_legacy_keras_check():
+    """test_legacy_keras_env_predicts_the_same needs tf-keras next to TF >= 2.16 to run at all."""
+    packages = matrix_row_packages("newest").split()
+
+    assert "tensorflow==2.22.*" in packages
+    assert "tf-keras==2.22.*" in packages
+
+
+def test_ci_covers_every_claimed_python(monkeypatch):
+    """Every Python version in the setup.py classifiers is tested by a CI matrix row."""
+    prefix = "Programming Language :: Python :: "
+    claimed = {
+        c[len(prefix):] for c in run_setup(monkeypatch)["classifiers"]
+        if c.startswith(prefix) and c[len(prefix):].startswith("3.")
+    }
+    workflow = (REPO_ROOT / ".github" / "workflows" / "check_errors_and_test.yml").read_text()
+    tested = {
+        line.split(":", 1)[1].strip().strip('"')
+        for line in workflow.splitlines()
+        if line.strip().startswith("python-version:") and "matrix" not in line
+    }
+
+    assert claimed == {"3.10", "3.11", "3.12", "3.13", "3.14"}
+    assert claimed <= tested, claimed - tested

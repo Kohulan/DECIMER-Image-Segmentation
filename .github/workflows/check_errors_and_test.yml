@@ -10,7 +10,7 @@ jobs:
 
   # The whole test suite, with the real model, on the TensorFlow versions the package supports:
   # the lowest, the last with Keras 2, the first with Keras 3 (and the oldest Keras 3 it allows),
-  # the highest that DECIMER OCSR (`decimer`) allows, and the newest.
+  # the highest that DECIMER OCSR (`decimer`) allows, and the newest (on Python 3.13 and 3.14).
   test:
     name: test (${{ matrix.name }})
     runs-on: ubuntu-latest
@@ -32,6 +32,9 @@ jobs:
             packages: "tensorflow==2.20.*"
           - name: newest
             python-version: "3.13"
+            packages: "tensorflow==2.22.* tf-keras==2.22.*"
+          - name: newest-python
+            python-version: "3.14"
             packages: "tensorflow==2.22.*"
     env:
       # Missing weights stop the run instead of skipping the tests that need the model.
