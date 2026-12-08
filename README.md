@@ -154,6 +154,10 @@ An intelligent post-processing workflow ensures that potentially incomplete mask
 
 ### 🐍 Prerequisites
 
+**Supported versions:** Python 3.10 to 3.14, TensorFlow 2.12 to 2.22 (Keras 2 up to TensorFlow 2.15, Keras 3 from
+TensorFlow 2.16), NumPy 1 and 2, OpenCV 4 and 5. The package works with the TensorFlow that you already have in that
+range; pip does not change it.
+
 We strongly recommend using a Conda environment for seamless dependency management.
 
 #### Install Miniconda (if not already installed)
@@ -233,6 +237,18 @@ On the command line: `python3 segment_structures_in_document.py document.pdf --p
 installed, `pdf_backend="pymupdf"` raises an `ImportError` that tells you how to install it. Images (PNG, JPEG, ...) and
 numpy arrays need neither reader.
 
+**Changed in 1.7.0 (upgrading needs no code change):**
+
+- TensorFlow 2.12 to 2.22 are supported, with Keras 2 and with Keras 3, and so are NumPy 2, OpenCV 5 and Python 3.12 to
+  3.14. The functions, their arguments and their results are the same as in 1.6.0: on TensorFlow 2.12 to 2.15 the
+  predictions are identical, and on newer TensorFlow the same boxes and cut-outs were found on the reference pages.
+- `import decimer_segmentation` no longer imports the old mask expansion (`decimer_segmentation.complete_structure`),
+  so it no longer imports matplotlib and scikit-image. The old names at package level (`complete_structure_mask`,
+  `binarize_image`, `expand_masks`, ...) still work, but give a `DeprecationWarning`: they will be removed. The
+  pipeline uses `decimer_segmentation.optimized_complete_structure`.
+- `numba`, `IPython` and `requests` are no longer installed with the package; it never used them. Install them yourself
+  if your own code needs them.
+
 **Changed in 1.6.0:**
 
 - PDFs are read with pypdfium2 instead of PyMuPDF, which is no longer installed with the package. The two readers draw the
@@ -269,8 +285,8 @@ Process entire documents with a single command:
 # Segment structures from a PDF or image file
 python3 segment_structures_in_document.py your_document.pdf
 
-# Output will be saved in a folder named after your input file
-# e.g., your_document/ containing all segmented structures
+# The segments are saved in your_document.pdf_output/segments/
+# (or in <dir>/segments/ with --output_dir <dir>)
 ```
 
 ### Python API
@@ -429,7 +445,7 @@ Ensure you have:
 
 The Mask R-CNN model is publicly available and ready to use:
 
-**[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.10142866.svg)](https://doi.org/10.5281/zenodo.10142866)**
+**[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.10663579.svg)](https://doi.org/10.5281/zenodo.10663579)** (version 1.2.0 of the model, the one the package downloads)
 
 ### 🎓 Model Architecture
 

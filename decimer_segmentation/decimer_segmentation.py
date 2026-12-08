@@ -8,7 +8,7 @@ Optimized for production performance 2024
 
 Performance Optimizations Applied:
 - Model warmup to eliminate cold-start latency
-- Reduced proposal counts (POST_NMS_ROIS: 1000→500, DETECTION_MAX: 100→50)
+- Reduced proposal count (POST_NMS_ROIS_INFERENCE: 1000→500)
 - cuDNN autotuning for GPU operations
 - TensorFlow graph optimizations
 

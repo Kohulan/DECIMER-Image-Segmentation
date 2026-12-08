@@ -22,7 +22,10 @@ import tensorflow as tf
 import cv2
 import scipy.ndimage
 
-# URL for model weights
+# The COCO base weights (Zenodo 18412030, "DECIMER-Segmentation-COCO model"), a starting point
+# for training. Inference does not use them, and nothing in the package calls
+# download_trained_weights() below; the trained model is MODEL_DOWNLOAD_URL in
+# decimer_segmentation.py (Zenodo 10663579).
 COCO_MODEL_URL = "https://zenodo.org/records/18412030/files/mask_rcnn_molecule.h5?download=1"
 
 logger = logging.getLogger(__name__)
