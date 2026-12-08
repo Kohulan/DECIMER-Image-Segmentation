@@ -70,6 +70,28 @@ class BatchNorm(KL.BatchNormalization):
         return super().call(inputs, training=training)
 
 
+class TimeDistributed(KL.Layer):
+    """Apply a layer to every ROI at once.
+
+    (batch, rois, ...) is reshaped to (batch * rois, ...), the wrapped layer runs once, and the
+    result is reshaped back to (batch, rois, ...). This is what Keras 2's TimeDistributed does.
+    Keras 3's TimeDistributed instead runs a Python loop over the ROI axis when its size is
+    static (500 ROIs in the classifier head), which makes the graph so large that the first
+    call took about 70 s on CPU. The layer names, and so the weights, stay the same.
+    """
+
+    def __init__(self, layer, **kwargs):
+        super().__init__(**kwargs)
+        self.layer = layer
+
+    def call(self, inputs, training=None):
+        shape = tf.shape(inputs)
+        x = tf.reshape(inputs, [-1] + list(inputs.shape[2:]))
+        y = self.layer(x, training=training)
+        rois = inputs.shape[1] if inputs.shape[1] is not None else shape[1]
+        return tf.reshape(y, [shape[0], rois] + list(y.shape[1:]))
+
+
 def compute_backbone_shapes(config, image_shape: Tuple[int, ...]) -> np.ndarray:
     """Compute feature map shapes for each backbone stage."""
     if callable(config.BACKBONE):
@@ -601,29 +623,29 @@ def fpn_classifier_graph(
         [rois, image_meta] + feature_maps
     )
 
-    x = KL.TimeDistributed(
+    x = TimeDistributed(
         KL.Conv2D(fc_layers_size, (pool_size, pool_size), padding="valid"),
         name="mrcnn_class_conv1",
     )(x)
-    x = KL.TimeDistributed(BatchNorm(), name="mrcnn_class_bn1")(x, training=train_bn)
+    x = TimeDistributed(BatchNorm(), name="mrcnn_class_bn1")(x, training=train_bn)
     x = KL.Activation("relu")(x)
 
-    x = KL.TimeDistributed(KL.Conv2D(fc_layers_size, (1, 1)), name="mrcnn_class_conv2")(
+    x = TimeDistributed(KL.Conv2D(fc_layers_size, (1, 1)), name="mrcnn_class_conv2")(
         x
     )
-    x = KL.TimeDistributed(BatchNorm(), name="mrcnn_class_bn2")(x, training=train_bn)
+    x = TimeDistributed(BatchNorm(), name="mrcnn_class_bn2")(x, training=train_bn)
     x = KL.Activation("relu")(x)
 
     shared = KL.Lambda(lambda x: K.squeeze(K.squeeze(x, 3), 2), name="pool_squeeze")(x)
 
-    mrcnn_class_logits = KL.TimeDistributed(
+    mrcnn_class_logits = TimeDistributed(
         KL.Dense(num_classes), name="mrcnn_class_logits"
     )(shared)
-    mrcnn_probs = KL.TimeDistributed(KL.Activation("softmax"), name="mrcnn_class")(
+    mrcnn_probs = TimeDistributed(KL.Activation("softmax"), name="mrcnn_class")(
         mrcnn_class_logits
     )
 
-    x = KL.TimeDistributed(
+    x = TimeDistributed(
         KL.Dense(num_classes * 4, activation="linear"), name="mrcnn_bbox_fc"
     )(shared)
 
@@ -645,19 +667,19 @@ def build_fpn_mask_graph(
     )
 
     for i in range(4):
-        x = KL.TimeDistributed(
+        x = TimeDistributed(
             KL.Conv2D(256, (3, 3), padding="same"), name=f"mrcnn_mask_conv{i+1}"
         )(x)
-        x = KL.TimeDistributed(BatchNorm(), name=f"mrcnn_mask_bn{i+1}")(
+        x = TimeDistributed(BatchNorm(), name=f"mrcnn_mask_bn{i+1}")(
             x, training=train_bn
         )
         x = KL.Activation("relu")(x)
 
-    x = KL.TimeDistributed(
+    x = TimeDistributed(
         KL.Conv2DTranspose(256, (2, 2), strides=2, activation="relu"),
         name="mrcnn_mask_deconv",
     )(x)
-    x = KL.TimeDistributed(
+    x = TimeDistributed(
         KL.Conv2D(num_classes, (1, 1), strides=1, activation="sigmoid"),
         name="mrcnn_mask",
     )(x)
@@ -666,6 +688,7 @@ def build_fpn_mask_graph(
 
 # =============================================================================
 # Loss Functions (kept for training compatibility)
+# Training graph: Keras 2 only; MaskRCNN has no train()
 # =============================================================================
 
 
@@ -1112,31 +1135,23 @@ class MaskRCNN:
     def load_weights(
         self, filepath: str, by_name: bool = False, exclude: Optional[List[str]] = None
     ) -> None:
-        """Load model weights."""
-        import h5py
-        from tensorflow.python.keras.saving import hdf5_format
+        """Load model weights from a Keras .h5 file (Keras 2 and Keras 3).
 
-        if exclude:
-            by_name = True
-
-        with h5py.File(filepath, mode="r") as f:
-            if "layer_names" not in f.attrs and "model_weights" in f:
-                f = f["model_weights"]
-
-            keras_model = self.keras_model
-            layers = (
-                keras_model.inner_model.layers
-                if hasattr(keras_model, "inner_model")
-                else keras_model.layers
-            )
-
-            if exclude:
-                layers = [layer for layer in layers if layer.name not in exclude]
-
-            if by_name:
-                hdf5_format.load_weights_from_hdf5_group_by_name(f, layers)
-            else:
-                hdf5_format.load_weights_from_hdf5_group(f, layers)
+        With `exclude`, the named layers keep the weights they have now. Layers whose shapes
+        differ from the file (another class count, for example) are skipped.
+        """
+        if not exclude:
+            self.keras_model.load_weights(filepath, by_name=by_name)
+        else:
+            # names that are not layers of this model are ignored, as before
+            kept = {
+                layer.name: layer.get_weights()
+                for layer in self.keras_model.layers
+                if layer.name in exclude
+            }
+            self.keras_model.load_weights(filepath, by_name=True, skip_mismatch=True)
+            for name, weights in kept.items():
+                self.keras_model.get_layer(name).set_weights(weights)
 
         self.set_log_dir(filepath)
 

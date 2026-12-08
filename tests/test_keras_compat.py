@@ -1,0 +1,229 @@
+"""The Mask R-CNN model builds, loads its weights and predicts on Keras 2 (TF <= 2.15) and Keras 3.
+
+Keras 3's TimeDistributed runs a Python loop over the ROI axis when that axis is static (500 ROIs
+in the class head, 100 in the mask head), which made the first call take about 70 s on CPU. The
+package's own TimeDistributed folds the ROI axis into the batch axis instead, as Keras 2 did.
+"""
+
+import importlib.util
+import inspect
+import json
+import os
+import statistics
+import subprocess
+import sys
+import time
+
+import h5py
+import numpy as np
+import pystow
+import pytest
+import tensorflow as tf
+import tensorflow.keras.layers as KL
+
+from decimer_segmentation import decimer_segmentation as ds
+from decimer_segmentation.mrcnn import model as modellib
+from tests.golden import GOLDEN_JSON, REPO_ROOT, golden_pages
+
+WRAPPER_NAMES = {
+    "mrcnn_class_conv1", "mrcnn_class_bn1", "mrcnn_class_conv2", "mrcnn_class_bn2",
+    "mrcnn_class_logits", "mrcnn_class", "mrcnn_bbox_fc",
+    "mrcnn_mask_conv1", "mrcnn_mask_conv2", "mrcnn_mask_conv3", "mrcnn_mask_conv4",
+    "mrcnn_mask_bn1", "mrcnn_mask_bn2", "mrcnn_mask_bn3", "mrcnn_mask_bn4",
+    "mrcnn_mask_deconv", "mrcnn_mask",
+}
+INNER_LAYERS = {
+    "Conv2D": (lambda: KL.Conv2D(4, (3, 3), padding="same"), (7, 7, 8)),
+    "BatchNorm": (lambda: modellib.BatchNorm(), (7, 7, 8)),
+    "Dense": (lambda: KL.Dense(3), (8,)),
+    "Conv2DTranspose": (lambda: KL.Conv2DTranspose(4, (2, 2), strides=2), (7, 7, 8)),
+}
+
+
+def weights_path():
+    return os.path.join(str(pystow.join("DECIMER-Segmentation_model")), ds.MODEL_FILENAME)
+
+
+def weights_file_group(handle):
+    """The h5 group that holds the layers (a full-model save keeps them under model_weights)."""
+    if "layer_names" not in handle.attrs and "model_weights" in handle:
+        return handle["model_weights"]
+    return handle
+
+
+def decoded(names):
+    return [name.decode() if isinstance(name, bytes) else name for name in names]
+
+
+def give_random_weights(layer, rng):
+    weights = []
+    for weight in layer.get_weights():
+        values = rng.standard_normal(weight.shape).astype(np.float32)
+        weights.append(values)
+    if isinstance(layer, KL.BatchNormalization):
+        weights[3] = np.abs(weights[3]) + 0.5  # moving variance must be positive
+    layer.set_weights(weights)
+
+
+@pytest.mark.parametrize("name", sorted(INNER_LAYERS))
+@pytest.mark.parametrize("batch", [1, 2])
+def test_time_distributed_matches_keras(batch, name):
+    make_layer, step_shape = INNER_LAYERS[name]
+    rng = np.random.default_rng(0)
+    inputs = rng.standard_normal((batch, 5) + step_shape).astype(np.float32)
+    inner = make_layer()
+    inner(inputs[:, 0])  # build the weights
+    give_random_weights(inner, rng)
+
+    ours = np.asarray(modellib.TimeDistributed(inner)(inputs, training=False))
+    keras = np.asarray(KL.TimeDistributed(inner)(inputs, training=False))
+
+    assert ours.shape == keras.shape
+    np.testing.assert_allclose(ours, keras, rtol=0, atol=1e-6)
+
+
+def test_time_distributed_keeps_static_roi_count():
+    output = modellib.TimeDistributed(KL.Dense(3))(KL.Input((500, 8)))
+
+    assert output.shape[1] == 500
+
+
+def test_inference_model_has_no_keras_time_distributed(tmp_path):
+    model = modellib.MaskRCNN("inference", ds.InferenceConfig(), str(tmp_path))
+    layers = model.keras_model.layers
+
+    assert not [layer.name for layer in layers if isinstance(layer, KL.TimeDistributed)]
+    wrapped = {layer.name for layer in layers if isinstance(layer, modellib.TimeDistributed)}
+    assert wrapped == WRAPPER_NAMES
+
+
+def test_model_module_uses_no_private_keras_api():
+    assert "tensorflow.python.keras" not in inspect.getsource(modellib)
+
+
+@pytest.fixture(scope="module")
+def fresh_model(tmp_path_factory):
+    """A model built and loaded here, never called before: (model, first call s, median s)."""
+    model = modellib.MaskRCNN(
+        "inference", ds.InferenceConfig(), str(tmp_path_factory.mktemp("logs"))
+    )
+    model.load_weights(weights_path(), by_name=True)
+    page = golden_pages()["test_page_p001"]
+    start = time.perf_counter()
+    model.detect([page])
+    first = time.perf_counter() - start
+    later = []
+    for _ in range(3):
+        start = time.perf_counter()
+        model.detect([page])
+        later.append(time.perf_counter() - start)
+    return model, first, statistics.median(later)
+
+
+@pytest.mark.requires_model
+@pytest.mark.slow
+def test_every_weighted_layer_is_in_the_weights_file(fresh_model):
+    model = fresh_model[0]
+    with h5py.File(weights_path(), "r") as handle:
+        group = weights_file_group(handle)
+        layer_names = decoded(group.attrs["layer_names"])
+        for layer in model.keras_model.layers:
+            if not layer.weights:
+                continue
+            assert layer.name in layer_names
+            stored = group[layer.name]
+            file_shapes = sorted(
+                tuple(stored[name].shape) for name in decoded(stored.attrs["weight_names"])
+            )
+            model_shapes = sorted(tuple(weight.shape) for weight in layer.weights)
+            assert model_shapes == file_shapes, layer.name
+
+
+@pytest.mark.requires_model
+@pytest.mark.slow
+def test_first_call_is_not_unrolled(fresh_model):
+    _, first, median = fresh_model
+
+    assert first < 10 * median, f"first call {first:.1f} s, later calls {median:.1f} s"
+
+
+class ThreeClassConfig(ds.InferenceConfig):
+    NUM_CLASSES = 3  # the weights file has 2, so the head layers differ in shape
+
+
+@pytest.mark.requires_model
+@pytest.mark.slow
+def test_load_weights_exclude_keeps_those_layers(tmp_path):
+    model = modellib.MaskRCNN("inference", ThreeClassConfig(), str(tmp_path))
+    excluded = ["mrcnn_class_logits", "mrcnn_bbox_fc", "mrcnn_mask"]
+    before = {
+        name: [w.copy() for w in model.keras_model.get_layer(name).get_weights()]
+        for name in excluded
+    }
+
+    model.load_weights(weights_path(), by_name=True, exclude=excluded)
+
+    for name in excluded:
+        after = model.keras_model.get_layer(name).get_weights()
+        assert all(np.array_equal(a, b) for a, b in zip(after, before[name])), name
+    with h5py.File(weights_path(), "r") as handle:
+        stored = weights_file_group(handle)["fpn_c5p5"]
+        kernel = stored[decoded(stored.attrs["weight_names"])[0]][()]
+    loaded = model.keras_model.get_layer("fpn_c5p5").get_weights()
+    assert any(np.array_equal(kernel, weight) for weight in loaded)
+
+
+@pytest.mark.requires_model
+@pytest.mark.slow
+def test_reconfigured_model_is_rebuilt_and_predicts():
+    """What the CLI's --fast does: another ROI count (300) before the model is built."""
+    config = ds._inference_config
+    names = [
+        "POST_NMS_ROIS_INFERENCE", "DETECTION_MAX_INSTANCES",
+        "DETECTION_MIN_CONFIDENCE", "PRE_NMS_LIMIT",
+    ]
+    saved = {name: getattr(config, name) for name in names}
+    try:
+        ds.reset_model()
+        ds.set_inference_config(post_nms_rois=300, detection_max_instances=30)
+        _, boxes = ds.segment_chemical_structures(
+            golden_pages()["test_page_p001"], expand=False, return_bboxes=True
+        )
+        assert 1 <= len(boxes) <= 30
+    finally:
+        for name, value in saved.items():
+            setattr(config, name, value)
+        ds.reset_model()
+
+
+LEGACY_KERAS_SCRIPT = (
+    "import json\n"
+    "from tests.golden import golden_pages, predict_boxes\n"
+    "print(json.dumps(predict_boxes(golden_pages()['test_page_p001'])))\n"
+)
+
+
+@pytest.mark.requires_model
+@pytest.mark.slow
+@pytest.mark.skipif(
+    importlib.util.find_spec("tf_keras") is None
+    or tuple(int(part) for part in tf.__version__.split(".")[:2]) < (2, 16),
+    reason="needs TF >= 2.16 with tf-keras installed",
+)
+def test_legacy_keras_env_predicts_the_same():
+    """TF_USE_LEGACY_KERAS=1 makes tensorflow.keras Keras 2 (tf-keras) on TF >= 2.16."""
+    env = dict(os.environ, TF_USE_LEGACY_KERAS="1")
+    completed = subprocess.run(
+        [sys.executable, "-c", LEGACY_KERAS_SCRIPT],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr[-2000:]
+    boxes = json.loads(completed.stdout.strip().splitlines()[-1])
+    golden = json.loads(GOLDEN_JSON.read_text())["pages"]["test_page_p001"]
+
+    for mode in ("expand", "noexpand"):
+        assert len(boxes[mode]) == len(golden[mode])
+        assert np.abs(np.array(boxes[mode]) - np.array(golden[mode])).max() <= 2
