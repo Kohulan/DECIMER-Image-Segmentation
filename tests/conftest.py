@@ -157,6 +157,10 @@ def pytest_collection_modifyitems(config, items):
     )
     model_available = os.path.exists(model_path)
 
+    # CI sets DECIMER_REQUIRE_MODEL=1: there the tests that need the model must run, not skip.
+    if not model_available and os.environ.get("DECIMER_REQUIRE_MODEL") == "1":
+        raise pytest.UsageError(f"DECIMER_REQUIRE_MODEL=1 but no weights at {model_path}")
+
     if not model_available:
         skip_model = pytest.mark.skip(reason="Model weights not available")
         for item in items:
