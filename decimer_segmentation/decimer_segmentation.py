@@ -284,10 +284,29 @@ def _load_images_from_file(
     Returns:
         List of (image, page_number) tuples. Page numbers are 1-indexed.
     """
+    return list(_iter_images_from_file(file_path, pdf_backend))
+
+
+def _iter_images_from_file(file_path: str, pdf_backend: str = DEFAULT_PDF_BACKEND):
+    """(image, page_number) for every page of a PDF, one at a time, or (image, 1) for an image."""
     if file_path.lower().endswith(".pdf"):
-        return _load_pdf_pages(file_path, pdf_backend)
+        yield from _iter_pdf_pages(file_path, pdf_backend)
     else:
-        return [(img, 1) for img in _load_single_image(file_path)]
+        for image in _load_single_image(file_path):
+            yield image, 1
+
+
+def _count_pages(file_path: str, pdf_backend: str = DEFAULT_PDF_BACKEND) -> int:
+    """The number of pages of a PDF (read without rendering), or 1 for an image file."""
+    if not file_path.lower().endswith(".pdf"):
+        return 1
+    open_pdf, _ = _pdf_backend_functions(pdf_backend)
+    with _pdf_lock:
+        document = open_pdf(file_path)
+        try:
+            return len(document)
+        finally:
+            document.close()
 
 
 def _check_pdf_backend(pdf_backend: str) -> None:
@@ -360,28 +379,52 @@ def _render_page_pymupdf(document, index: int) -> np.ndarray:
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
+def _pdf_backend_functions(pdf_backend: str):
+    """(open_pdf, render_page) of a PDF backend."""
+    _check_pdf_backend(pdf_backend)
+    if pdf_backend == "pymupdf":
+        return _open_pdf_pymupdf, _render_page_pymupdf
+    return _open_pdf_pdfium, _render_page_pdfium
+
+
+def _iter_pdf_pages(pdf_path: str, pdf_backend: str = DEFAULT_PDF_BACKEND):
+    """Render the pages of a PDF one at a time, in page order, at 300 DPI as BGR uint8 arrays.
+
+    Yields (image, page_number) tuples, page numbers counted from 1. Only one page is held at a
+    time. Neither PDFium nor PyMuPDF is thread-safe: every call into the library (open, page
+    count, render, close) holds _pdf_lock, and the lock is free between pages. The document is
+    closed when the pages run out, when rendering fails, and when the caller stops early.
+    """
+    open_pdf, render_page = _pdf_backend_functions(pdf_backend)
+    with _pdf_lock:
+        document = open_pdf(pdf_path)
+        try:
+            pages = len(document)
+        except BaseException:
+            document.close()
+            raise
+    try:
+        for index in range(pages):
+            with _pdf_lock:
+                image = render_page(document, index)
+            yield image, index + 1
+    finally:
+        with _pdf_lock:
+            document.close()
+
+
 def _load_pdf_pages(
     pdf_path: str, pdf_backend: str = DEFAULT_PDF_BACKEND
 ) -> List[Tuple[np.ndarray, int]]:
     """Render all pages of a PDF, in page order, at 300 DPI as BGR uint8 arrays.
 
-    The pages are rendered one after the other from one open document, which is
-    closed afterwards: neither PDFium nor PyMuPDF is thread-safe, and a plain loop
-    was also the fastest way to render a long PDF with PyMuPDF.
+    The pages come from _iter_pdf_pages: one open document, rendered one page after the other,
+    closed afterwards.
 
     Returns:
         List of (image, page_number) tuples. Page numbers are 1-indexed.
     """
-    _check_pdf_backend(pdf_backend)
-    if pdf_backend == "pymupdf":
-        open_pdf, render_page = _open_pdf_pymupdf, _render_page_pymupdf
-    else:
-        open_pdf, render_page = _open_pdf_pdfium, _render_page_pdfium
-
-    with _pdf_lock, contextlib.closing(open_pdf(pdf_path)) as document:
-        return [
-            (render_page(document, index), index + 1) for index in range(len(document))
-        ]
+    return list(_iter_pdf_pages(pdf_path, pdf_backend))
 
 
 def _load_single_image(image_path: str) -> List[np.ndarray]:

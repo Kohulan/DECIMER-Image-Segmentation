@@ -673,3 +673,44 @@ def test_setup_py_needs_pypdfium2_and_makes_pymupdf_an_optional_extra(monkeypatc
     specifier = required["pypdfium2"].specifier
     assert "4.30.0" in specifier and "5.14.0" in specifier
     assert "3.0.0" not in specifier and "6.0.0" not in specifier
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_stopping_early_closes_the_document(spy_on_backend, tmp_path, backend):
+    """Pages are rendered one at a time; a caller that stops early still closes the document."""
+    path = tmp_path / "paper.pdf"
+    make_pdf(path, 3)
+    record = spy_on_backend(backend)
+
+    pages = ds._iter_pdf_pages(str(path), backend)
+    _, number = next(pages)
+    assert number == 1
+    assert record.closed == 0 and len(record.rendered) == 1
+    pages.close()
+
+    assert (record.opened, record.closed) == (1, 1)
+    assert len(record.rendered) == 1
+    assert not ds._pdf_lock.locked()
+
+
+def test_lock_is_free_between_pages(tmp_path):
+    path = tmp_path / "paper.pdf"
+    make_pdf(path, 2)
+
+    pages = ds._iter_pdf_pages(str(path), "pdfium")
+    next(pages)
+    try:
+        assert not ds._pdf_lock.locked()
+    finally:
+        pages.close()
+
+
+def test_count_pages(tmp_path):
+    pdf = tmp_path / "paper.pdf"
+    make_pdf(pdf, 3)
+    png = tmp_path / "page.png"
+    cv2.imwrite(str(png), np.full((20, 20, 3), 255, np.uint8))
+
+    assert ds._count_pages(str(pdf), "pdfium") == 3
+    assert ds._count_pages(str(png), "pdfium") == 1
+    assert not ds._pdf_lock.locked()
