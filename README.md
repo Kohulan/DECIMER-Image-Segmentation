@@ -248,6 +248,9 @@ numpy arrays need neither reader.
   pipeline uses `decimer_segmentation.optimized_complete_structure`.
 - `numba`, `IPython` and `requests` are no longer installed with the package; it never used them. Install them yourself
   if your own code needs them.
+- Faster, with the same results: masks are kept at the size of their structure instead of the whole page, PDF pages are
+  read one at a time, and for files the stages overlap. Long files can be batched on TensorFlow 2.16 and newer (see
+  [Speed](#-speed)). `segment_chemical_structures_from_file` has a new keyword argument, `batch_size`.
 
 **Changed in 1.6.0:**
 
@@ -408,6 +411,32 @@ for idx, segment in enumerate(segments):
     # You can now pass this to DECIMER Image Transformer
     # for structure recognition
     print(f"Structure {idx}: {segment.shape}")
+```
+
+### ⚡ Speed
+
+Page streaming and batching change only how fast the work is done, not the results.
+
+- **PDF pages are read one at a time**, so a long PDF needs no more memory than a short one. While the model looks at a
+  page, the next page is rendered and the previous one is cut into structures.
+- **Batching (TensorFlow 2.16 and newer):** `segment_chemical_structures_from_file` can send several pages to the model
+  in one call, which makes the model about 15 to 35 % faster per page on CPU. It needs a second copy of the model (about
+  10 s to build and 1.2 GB of memory, once per process), so a file is batched only where that pays: if it has 32 pages
+  or more, or if a batch model was built already in this process. `batch_size=4` is the default and `batch_size=1`
+  turns it off. On TensorFlow 2.15 and older, pages are never batched, so the results stay exactly those of 1.6.0.
+  On a GPU, cuDNN may choose a different algorithm for a batch, so batched GPU results can differ slightly.
+- **Threads on a server:** TensorFlow uses every CPU core by default. On a 60-core machine, 16 threads per process were
+  almost as fast as 60 with less than half of the CPU time, so several processes with about 16 threads each process more
+  pages per minute. Set it before the model is loaded, for example
+  `tf.config.threading.set_intra_op_parallelism_threads(16)`, or the environment variable `TF_NUM_INTRAOP_THREADS=16`.
+  (On our 39 test pages, 4, 16 and 60 threads gave identical results; floating-point sums can in principle depend on
+  the thread count.)
+
+```python
+# A long PDF in a process that keeps the model: batching is used from the first long file on
+segments, page_numbers = segment_chemical_structures_from_file(
+    "long_document.pdf", return_page_numbers=True, batch_size=4
+)
 ```
 
 ### 📓 Interactive Tutorial
