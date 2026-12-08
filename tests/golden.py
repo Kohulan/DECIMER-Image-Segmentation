@@ -61,6 +61,14 @@ def caffeine_page() -> np.ndarray:
     return np.round(rgba[:, :, :3] * alpha + 255 * (1 - alpha)).astype(np.uint8)
 
 
+def assert_boxes_match(actual: list, expected: list, tolerance: int) -> None:
+    """The same number of boxes, every box edge within `tolerance` pixels of the expected one."""
+    assert len(actual) == len(expected)
+    if expected:
+        difference = np.abs(np.array(actual) - np.array(expected)).max()
+        assert difference <= tolerance, f"{actual} != {expected}"
+
+
 def golden_pages() -> dict:
     """The pages of the golden prediction test, BGR uint8."""
     return {

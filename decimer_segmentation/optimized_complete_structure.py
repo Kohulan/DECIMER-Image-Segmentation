@@ -47,25 +47,22 @@ def complete_structure_mask(
     if mask_array.size == 0 or mask_array.shape[2] == 0:
         return mask_array
 
-    height, width = image_array.shape[:2]
-    boxes, crops = [], []
-    for index in range(mask_array.shape[2]):
-        item = _tight((0, 0), mask_array[:, :, index].astype(bool, copy=False))
-        if item is None:
-            boxes.append((0, 0, 0, 0))
-            crops.append(np.zeros((0, 0), dtype=bool))
-        else:
-            boxes.append(item[0])
-            crops.append(item[1])
+    items = [
+        _tight((0, 0), mask_array[:, :, index].astype(bool, copy=False))
+        for index in range(mask_array.shape[2])
+    ]
+    expanded = _expand_items(image_array, items, max_depiction_size, debug=debug)
+    return _items_to_masks(expanded, image_array.shape)
 
-    items = _expand_box_masks(image_array, boxes, crops, max_depiction_size, debug=debug)
 
-    expanded = np.zeros((height, width, len(items)), dtype=bool)
+def _items_to_masks(items: list, shape) -> np.ndarray:
+    """Full-page bool masks (H, W, N) of (box, crop) items; a None item is an all-False mask."""
+    masks = np.zeros(tuple(shape[:2]) + (len(items),), dtype=bool)
     for index, item in enumerate(items):
         if item is not None:
             (y0, x0, y1, x1), crop = item
-            expanded[y0:y1, x0:x1, index] = crop
-    return expanded
+            masks[y0:y1, x0:x1, index] = crop
+    return masks
 
 
 def _tight(origin, mask: np.ndarray):
@@ -80,21 +77,20 @@ def _tight(origin, mask: np.ndarray):
     return (y + r0, x + c0, y + r1, x + c1), mask[r0:r1, c0:c1]
 
 
-def _expand_box_masks(
+def _expand_items(
     image: np.ndarray,
-    boxes,
-    box_masks,
+    items: list,
     max_depiction_size: Tuple[int, int],
     debug: bool = False,
 ) -> list:
     """
-    Expand box-sized masks to complete structures: the expansion of complete_structure_mask,
-    without full-page arrays per mask.
+    Expand masks to complete structures: the expansion of complete_structure_mask, without
+    full-page arrays per mask.
 
     Args:
         image: The page (BGR, or gray)
-        boxes: (y1, x1, y2, x2) per mask, in page pixels
-        box_masks: bool masks, box_masks[i] of shape (y2 - y1, x2 - x1)
+        items: One per mask, as _tight() gives them: ((y0, x0, y1, x1), bool crop), or None for
+            a mask without any pixel
         max_depiction_size: (height, width) for the line detection thresholds
         debug: If True, display intermediate results (requires matplotlib)
 
@@ -116,8 +112,10 @@ def _expand_box_masks(
         _debug_plot(eroded, "Eroded Image")
 
     segmentation_mask = np.zeros((height, width), dtype=bool)
-    for (y1, x1, y2, x2), mask in zip(boxes, box_masks):
-        segmentation_mask[y1:y2, x1:x2] |= mask
+    for item in items:
+        if item is not None:
+            (y0, x0, y1, x1), crop = item
+            segmentation_mask[y0:y1, x0:x1] |= crop
     exclusion_mask = _create_exclusion_mask(
         binarized, eroded, segmentation_mask, max_depiction_size, kernel, debug=debug
     )
@@ -131,14 +129,14 @@ def _expand_box_masks(
 
     selected = np.zeros(count, dtype=bool)
     seen = set()
-    items = []
-    for (y1, x1, _, _), mask in zip(boxes, box_masks):
-        item = _expand_one(_tight((y1, x1), mask), working, labels, stats, selected)
+    expanded = []
+    for item in items:
+        item = _expand_one(item, working, labels, stats, selected)
         key = None if item is None else (*item[0], item[1].tobytes())
         if key not in seen:
             seen.add(key)
-            items.append(item)
-    return items
+            expanded.append(item)
+    return expanded
 
 
 def _expand_one(item, working, labels, stats, selected):
@@ -159,10 +157,8 @@ def _expand_one(item, working, labels, stats, selected):
     if seed_y.size == 0:
         return item
     step = max(1, seed_y.size // 1000)
+    # Seeds are pixels of ~working, which are all labelled (> 0), so `found` is never empty.
     found = np.unique(labels[iy0:iy1, ix0:ix1][seed_y[::step], seed_x[::step]])
-    found = found[found > 0]  # 0 is the background
-    if found.size == 0:
-        return None
     left = stats[found, cv2.CC_STAT_LEFT]
     top = stats[found, cv2.CC_STAT_TOP]
     right = (left + stats[found, cv2.CC_STAT_WIDTH]).max()

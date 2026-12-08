@@ -9,10 +9,9 @@ with DECIMER_GOLDEN_TOLERANCE_PX=0: there any difference is a change.
 import json
 import os
 
-import numpy as np
 import pytest
 
-from tests.golden import GOLDEN_JSON, golden_pages, predict_boxes
+from tests.golden import GOLDEN_JSON, assert_boxes_match, golden_pages, predict_boxes
 
 GOLDEN = json.loads(GOLDEN_JSON.read_text())
 TOLERANCE = int(os.environ.get("DECIMER_GOLDEN_TOLERANCE_PX", "2"))
@@ -27,10 +26,4 @@ def predictions():
 @pytest.mark.parametrize("mode", ["expand", "noexpand"])
 @pytest.mark.parametrize("page", sorted(GOLDEN["pages"]))
 def test_prediction_matches_1_6_0(predictions, page, mode):
-    expected = GOLDEN["pages"][page][mode]
-    actual = predictions[page][mode]
-
-    assert len(actual) == len(expected)
-    if expected:
-        difference = np.abs(np.array(actual) - np.array(expected)).max()
-        assert difference <= TOLERANCE, f"{page} {mode}: {actual} != {expected}"
+    assert_boxes_match(predictions[page][mode], GOLDEN["pages"][page][mode], TOLERANCE)

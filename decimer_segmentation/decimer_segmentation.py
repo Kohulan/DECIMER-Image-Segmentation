@@ -46,7 +46,7 @@ import pystow
 import tensorflow as tf
 
 from .optimized_complete_structure import complete_structure_mask
-from .optimized_complete_structure import _expand_box_masks, _tight
+from .optimized_complete_structure import _expand_items, _items_to_masks, _tight
 from .mrcnn import model as modellib
 from .mrcnn import visualize
 from .mrcnn import moldetect
@@ -195,16 +195,21 @@ def _get_batch_model(batch_size: int) -> modellib.MaskRCNN:
         return _batch_models[batch_size]
 
 
-def _choose_batch_size(pages: int, batch_size: int, keras_major: Optional[int] = None) -> int:
-    """How many pages per model call a file of `pages` pages gets: 1 or batch_size.
+def _choose_batch_size(count_pages, batch_size: int, keras_major: Optional[int] = None) -> int:
+    """How many pages per model call a file gets: 1 or batch_size.
 
     Batches only on Keras 3 (on Keras 2 a batch can change the raw scores in the last float
     digit), only for files with at least batch_size pages, and only where it pays: if the batch
-    model exists already, or if the file is long enough to pay for building it.
+    model exists already, or if the file is long enough to pay for building it. `count_pages()`
+    gives the page count; it is called only when batching is possible (for a PDF it opens the
+    document once more).
     """
     if keras_major is None:
         keras_major = _keras_major()
-    if batch_size == 1 or keras_major < 3 or pages < batch_size:
+    if batch_size == 1 or keras_major < 3:
+        return 1
+    pages = count_pages()
+    if pages < batch_size:
         return 1
     if batch_size in _batch_models or pages >= BATCH_MODEL_MIN_PAGES:
         return batch_size
@@ -329,21 +334,21 @@ def segment_chemical_structures_from_file(
     if "poppler_path" in kwargs:
         logger.warning("poppler_path parameter is deprecated and ignored")
 
-    if batch_size == 1 or _keras_major() < 3:
-        size = 1  # no batching, so the page count is not needed (it opens the PDF once more)
-    else:
-        size = _choose_batch_size(_count_pages(file_path, pdf_backend), batch_size)
+    size = _choose_batch_size(lambda: _count_pages(file_path, pdf_backend), batch_size)
     pages = _iter_images_from_file(file_path, pdf_backend)
 
     all_segments = []
     all_bboxes = []
     all_page_numbers = []
     any_page = False
-    for segments, bboxes, page_number in _segment_pages(pages, size, expand):
-        any_page = True
-        all_segments.extend(segments)
-        all_bboxes.extend(bboxes)
-        all_page_numbers.extend([page_number] * len(segments))
+    # closing(): the threads stop and the PDF is closed at once, also when this loop is left
+    # by an error
+    with contextlib.closing(_segment_pages(pages, size, expand)) as results:
+        for segments, bboxes, page_number in results:
+            any_page = True
+            all_segments.extend(segments)
+            all_bboxes.extend(bboxes)
+            all_page_numbers.extend([page_number] * len(segments))
 
     if not any_page:
         logger.warning(f"No images could be extracted from {file_path}")
@@ -383,12 +388,8 @@ def _count_pages(file_path: str, pdf_backend: str = DEFAULT_PDF_BACKEND) -> int:
     if not file_path.lower().endswith(".pdf"):
         return 1
     open_pdf, _ = _pdf_backend_functions(pdf_backend)
-    with _pdf_lock:
-        document = open_pdf(file_path)
-        try:
-            return len(document)
-        finally:
-            document.close()
+    with _pdf_lock, contextlib.closing(open_pdf(file_path)) as document:
+        return len(document)
 
 
 def _check_pdf_backend(pdf_backend: str) -> None:
@@ -586,26 +587,17 @@ def _segment_pages(pages, size: int, expand: bool):
         for group in _groups(rendered, size):
             results = _detect_group(group, size)
             pending.append(postprocessor.submit(_postprocess_group, group, results, expand))
-            while len(pending) > 1:
+            if len(pending) > 1:  # post-processing runs one group behind the model
                 yield from pending.popleft().result()
-        while pending:
+        if pending:
             yield from pending.popleft().result()
     finally:
         stop.set()
-        for future in pending:
-            future.cancel()
-        postprocessor.shutdown(wait=True)
+        postprocessor.shutdown(wait=True, cancel_futures=True)
         renderer.join()
 
 
-_END = object()
-
-
-class _Failure:
-    """An exception raised in the render thread, passed to the calling thread."""
-
-    def __init__(self, error: BaseException):
-        self.error = error
+_END = object()  # the last item of the render queue (or the exception that ended rendering)
 
 
 def _put_unless_stopped(target: queue.Queue, item, stop: threading.Event) -> bool:
@@ -619,24 +611,23 @@ def _put_unless_stopped(target: queue.Queue, item, stop: threading.Event) -> boo
 
 
 def _render_pages(pages, rendered: queue.Queue, stop: threading.Event) -> None:
-    """Render thread: move (image, page_number) items from `pages` into `rendered`, then _END."""
+    """Render thread: move (image, page_number) items from `pages` into `rendered`, then _END,
+    or the first exception (of rendering, or of closing `pages`) in its place."""
     final = _END
     try:
         for image, page_number in pages:
             if not _put_unless_stopped(rendered, (_prepare_image(image), page_number), stop):
-                return
+                break
     except BaseException as error:  # noqa: B036 - handed to the calling thread
-        final = _Failure(error)
-    finally:
-        try:
-            close = getattr(pages, "close", None)
-            if close is not None:
-                close()  # a PDF document is closed here, in the thread that read it
-        except BaseException as error:  # noqa: B036 - handed to the calling thread
-            if final is _END:
-                final = _Failure(error)
-        finally:
-            _put_unless_stopped(rendered, final, stop)  # the caller waits for this item
+        final = error
+    try:
+        close = getattr(pages, "close", None)
+        if close is not None:
+            close()  # a PDF document is closed here, in the thread that read it
+    except BaseException as error:  # noqa: B036 - handed to the calling thread
+        if final is _END:
+            final = error
+    _put_unless_stopped(rendered, final, stop)  # the caller waits for this item
 
 
 def _groups(rendered: queue.Queue, size: int):
@@ -646,8 +637,8 @@ def _groups(rendered: queue.Queue, size: int):
         item = rendered.get()
         if item is _END:
             break
-        if isinstance(item, _Failure):
-            raise item.error
+        if isinstance(item, BaseException):
+            raise item
         group.append(item)
         if len(group) == size:
             yield group
@@ -678,9 +669,12 @@ def _postprocess_group(group, results: list, expand: bool) -> list:
     return output
 
 
-# The segment and box that 1.7.0 gave for a mask without any pixel.
+# The box, and the segment, that 1.7.0 gave for a mask without any pixel.
+_EMPTY_BOX = (0, 0, 0, 0)
+
+
 def _empty_segment():
-    return np.zeros((1, 1, 4), dtype=np.uint8), (0, 0, 0, 0)
+    return np.zeros((1, 1, 4), dtype=np.uint8), _EMPTY_BOX
 
 
 def _page_items(image: np.ndarray, result: dict, expand: bool) -> list:
@@ -689,13 +683,11 @@ def _page_items(image: np.ndarray, result: dict, expand: bool) -> list:
     `result` is a MaskRCNN.detect_boxes() result. With expand, the masks are expanded and
     de-duplicated (as get_expanded_masks does); without, they are the model's masks in its order.
     """
-    rois, box_masks = result["rois"], result["box_masks"]
-    if len(box_masks) == 0:
-        return []
-    if expand:
-        max_size = _determine_depiction_size_with_buffer(rois.tolist())
-        return _expand_box_masks(image, rois, box_masks, max_size)
-    return [_tight((y1, x1), mask) for (y1, x1, _, _), mask in zip(rois, box_masks)]
+    rois = result["rois"]
+    items = [_tight((y1, x1), mask) for (y1, x1, _, _), mask in zip(rois, result["box_masks"])]
+    if expand and items:
+        return _expand_items(image, items, _determine_depiction_size_with_buffer(rois.tolist()))
+    return items
 
 
 def _cutout(image: np.ndarray, box, crop: np.ndarray) -> np.ndarray:
@@ -707,17 +699,7 @@ def _cutout(image: np.ndarray, box, crop: np.ndarray) -> np.ndarray:
 
 
 def _items_to_bboxes(items: list) -> list:
-    return [_empty_segment()[1] if item is None else item[0] for item in items]
-
-
-def _items_to_masks(items: list, shape) -> np.ndarray:
-    """Full-page masks (H, W, N) of the items, as apply_masks and the visualization take them."""
-    masks = np.zeros(tuple(shape[:2]) + (len(items),), dtype=bool)
-    for index, item in enumerate(items):
-        if item is not None:
-            (y0, x0, y1, x1), crop = item
-            masks[y0:y1, x0:x1, index] = crop
-    return masks
+    return [_EMPTY_BOX if item is None else item[0] for item in items]
 
 
 def _segments_from_items(image: np.ndarray, items: list):

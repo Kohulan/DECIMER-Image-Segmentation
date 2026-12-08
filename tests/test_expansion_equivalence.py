@@ -10,18 +10,7 @@ import pytest
 
 from decimer_segmentation import optimized_complete_structure as ocs
 from tests import oracle_postprocess as oracle
-from tests.golden import TEST_PAGE_PNG, legacy_case
-
-LEGACY_SIZE = (300, 300)
-
-
-def box_of(mask):
-    """(tight box, crop) of a full-page mask; ((0, 0, 0, 0), empty) when it has no pixel."""
-    rows, cols = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
-    if rows.size == 0:
-        return (0, 0, 0, 0), np.zeros((0, 0), bool)
-    y0, y1, x0, x1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
-    return (y0, x0, y1, x1), mask[y0:y1, x0:x1]
+from tests.golden import LEGACY_MAX_DEPICTION_SIZE as LEGACY_SIZE, TEST_PAGE_PNG, legacy_case
 
 
 def page_and(*extra):
@@ -146,9 +135,7 @@ def test_expansion_matches_1_7_0(name):
 @pytest.mark.parametrize("name", list(CASES))
 def test_expand_box_masks_items_match_full_masks(name):
     image, masks, size = CASES[name]()
-    boxes, crops = zip(*(box_of(masks[:, :, i]) for i in range(masks.shape[2])))
-
-    items = ocs._expand_box_masks(image, boxes, crops, size)
+    items = ocs._expand_items(image, [ocs._tight((0, 0), masks[:, :, i]) for i in range(masks.shape[2])], size)
 
     expected = oracle.complete_structure_mask(image, masks, size)
     assert len(items) == expected.shape[2]

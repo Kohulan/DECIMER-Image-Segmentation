@@ -4,29 +4,18 @@ segments of single pages at every batch size (docs/design/2026-12-08-speed.md, s
 The other identity tests use synthetic masks; these use the model's own masks.
 """
 
-import numpy as np
 import pypdfium2 as pdfium
 import pytest
 
 from decimer_segmentation import decimer_segmentation as ds
 from tests import oracle_postprocess as oracle
 from tests.golden import REPO_ROOT, golden_pages
+from tests.helpers import assert_same_segments
 
 pytestmark = pytest.mark.requires_model
 
 # Five pages: four dense patent pages (many structures each) and the test page.
 FIVE_PAGES = [("KR102075885B1.pdf", index) for index in (9, 10, 11, 12)] + [("test_page.pdf", 0)]
-
-
-def assert_same_segments(actual, expected):
-    segments, bboxes = actual
-    want_segments, want_bboxes = expected
-    assert len(segments) == len(want_segments)
-    for segment, want in zip(segments, want_segments):
-        assert segment.dtype == want.dtype and segment.shape == want.shape
-        assert np.array_equal(segment, want)
-    assert [tuple(box) for box in bboxes] == [tuple(box) for box in want_bboxes]
-    assert [tuple(map(type, box)) for box in bboxes] == [tuple(map(type, box)) for box in want_bboxes]
 
 
 @pytest.fixture(scope="module")

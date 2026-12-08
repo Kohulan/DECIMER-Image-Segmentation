@@ -13,14 +13,13 @@ direct call on the same inputs.
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 
-import cv2
 import numpy as np
 import pytest
 
 from decimer_segmentation.mrcnn.model import MaskRCNN
+from tests.golden import caffeine_page
 
 HEIGHT = WIDTH = 128  # size of the molded image the fake model "sees"
 N_DETECTIONS = 3
@@ -157,9 +156,6 @@ def test_detect_returns_what_unmold_detections_makes_of_the_outputs():
     assert not result["masks"][5, 5, 0]
 
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
 def real_model():
     """The loaded model, or a skip if its weights are not in PYSTOW_HOME (never a download)."""
     import pystow
@@ -172,15 +168,6 @@ def real_model():
     if not weights.is_file():
         pytest.skip(f"no weights at {weights}")
     return ds.get_model()
-
-
-def caffeine_page():
-    """A page with two caffeine structures (tracked in the repo), transparency on white, BGR."""
-    rgba = cv2.imread(
-        str(REPO_ROOT / "Validation" / "Abstract1.png"), cv2.IMREAD_UNCHANGED
-    )
-    alpha = rgba[:, :, 3:] / 255.0
-    return np.round(rgba[:, :, :3] * alpha + 255 * (1 - alpha)).astype(np.uint8)
 
 
 def detect_recording_predict_on_batch(model, monkeypatch, image):

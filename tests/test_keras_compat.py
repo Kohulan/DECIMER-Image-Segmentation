@@ -9,10 +9,8 @@ import importlib.util
 import inspect
 import json
 import os
-import statistics
 import subprocess
 import sys
-import time
 
 import h5py
 import numpy as np
@@ -23,7 +21,7 @@ import tensorflow.keras.layers as KL
 
 from decimer_segmentation import decimer_segmentation as ds
 from decimer_segmentation.mrcnn import model as modellib
-from tests.golden import GOLDEN_JSON, REPO_ROOT, golden_pages
+from tests.golden import GOLDEN_JSON, REPO_ROOT, assert_boxes_match, golden_pages
 
 WRAPPER_NAMES = {
     "mrcnn_class_conv1", "mrcnn_class_bn1", "mrcnn_class_conv2", "mrcnn_class_bn2",
@@ -234,8 +232,7 @@ def test_legacy_keras_env_predicts_the_same():
     golden = json.loads(GOLDEN_JSON.read_text())["pages"]["test_page_p001"]
 
     for mode in ("expand", "noexpand"):
-        assert len(boxes[mode]) == len(golden[mode])
-        assert np.abs(np.array(boxes[mode]) - np.array(golden[mode])).max() <= 2
+        assert_boxes_match(boxes[mode], golden[mode], 2)
 
 
 def test_time_distributed_config_round_trip():

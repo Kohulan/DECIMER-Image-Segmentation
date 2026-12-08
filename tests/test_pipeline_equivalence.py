@@ -9,6 +9,7 @@ import pytest
 
 from decimer_segmentation import decimer_segmentation as ds
 from tests import oracle_postprocess as oracle
+from tests.helpers import assert_same_segments, boxes_from_detect
 from tests.test_expansion_equivalence import CASES
 
 
@@ -26,12 +27,7 @@ class BoxOnlyModel:
                 "scores": np.ones(len(self.rois)), "class_ids": np.ones(len(self.rois), np.int32)}
 
     def detect_boxes(self, images):
-        return [{
-            "rois": self.rois,
-            "class_ids": np.ones(len(self.rois), np.int32),
-            "scores": np.ones(len(self.rois)),
-            "box_masks": [self.masks[y1:y2, x1:x2, i] for i, (y1, x1, y2, x2) in enumerate(self.rois)],
-        }]
+        return boxes_from_detect([self.full_result()])
 
 
 def rois_around(masks, pad=6):
@@ -49,17 +45,6 @@ def rois_around(masks, pad=6):
     return np.array(rois, dtype=np.int32).reshape(-1, 4)
 
 
-def assert_same(actual, expected):
-    (segments, bboxes), (want_segments, want_bboxes) = actual, expected
-    assert len(segments) == len(want_segments)
-    for got, want in zip(segments, want_segments):
-        assert got.dtype == want.dtype and got.shape == want.shape
-        assert np.array_equal(got, want)
-    for got, want in zip(bboxes, want_bboxes):
-        assert tuple(int(v) for v in got) == tuple(int(v) for v in want)
-        assert [type(v) for v in got] == [type(v) for v in want]
-
-
 @pytest.mark.parametrize("expand", [True, False])
 @pytest.mark.parametrize("name", list(CASES) + ["no detections"])
 def test_pipeline_matches_1_7_0(monkeypatch, name, expand):
@@ -72,7 +57,7 @@ def test_pipeline_matches_1_7_0(monkeypatch, name, expand):
 
     actual = ds.segment_chemical_structures(image, expand=expand, return_bboxes=True)
 
-    assert_same(actual, oracle.oracle_segment(image, model.full_result(), expand))
+    assert_same_segments(actual, oracle.oracle_segment(image, model.full_result(), expand))
 
 
 @pytest.mark.parametrize("convert", [cv2.COLOR_BGR2GRAY, cv2.COLOR_BGR2BGRA], ids=["gray", "bgra"])
@@ -85,4 +70,4 @@ def test_gray_and_bgra_inputs_match_bgr(monkeypatch, convert):
 
     actual = ds.segment_chemical_structures(other, expand=True, return_bboxes=True)
 
-    assert_same(actual, ds.segment_chemical_structures(as_bgr, expand=True, return_bboxes=True))
+    assert_same_segments(actual, ds.segment_chemical_structures(as_bgr, expand=True, return_bboxes=True))

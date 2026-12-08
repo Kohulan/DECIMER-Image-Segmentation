@@ -127,10 +127,9 @@ def mock_model_detection(monkeypatch):
 
             return boxes_from_detect(self.detect(images))
 
-    # Patch the get_mrcnn_results function, and the model the pipeline uses
+    # Patch the model the pipeline uses
     import decimer_segmentation.decimer_segmentation as ds
 
-    monkeypatch.setattr(ds, "get_mrcnn_results", mock_get_mrcnn_results)
     model = MockModel()
     monkeypatch.setattr(ds, "get_model", lambda: model)
 

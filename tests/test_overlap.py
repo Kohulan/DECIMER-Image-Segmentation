@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from decimer_segmentation import decimer_segmentation as ds
-from tests.helpers import make_pdf
+from tests.helpers import make_pdf, one_box_result
 
 
 class FakeModel:
@@ -27,8 +27,7 @@ class FakeModel:
         self.seen.append(number)
         if self.on_call:
             self.on_call(number)
-        return [{"rois": np.array([[0, 0, 10, 10]], np.int32), "class_ids": np.ones(1, np.int32),
-                 "scores": np.ones(1), "box_masks": [np.ones((10, 10), bool)]}]
+        return [one_box_result()]
 
 
 def numbered_page(number):
@@ -288,7 +287,6 @@ def test_the_pages_are_closed_when_the_caller_stops_early(monkeypatch, tmp_path)
     with pytest.raises(RuntimeError, match="the caller stops here") as error:
         ds.segment_chemical_structures_from_file(str(path), batch_size=1)
 
-    # The traceback is still alive here, as in a notebook after an error. The generator must be
-    # closed anyway (CPython frees the loop's iterator when the error leaves the function; a
-    # generator kept in a local variable would stay open with its threads and PDF).
+    # The traceback is still alive here, as in a notebook after an error: the page stages must
+    # have been closed explicitly, not left to the garbage collector.
     assert error.traceback and closed == [True]

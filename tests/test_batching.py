@@ -8,6 +8,7 @@ import tensorflow as tf
 
 from decimer_segmentation import decimer_segmentation as ds
 from tests.golden import LEGACY_PAGE_PNG, TEST_PAGE_PNG, golden_pages
+from tests.helpers import assert_same_segments, one_box_result
 
 
 class FakeModel:
@@ -19,8 +20,7 @@ class FakeModel:
     def detect_boxes(self, images):
         assert len(images) == self.batch
         self.calls.append(len(images))
-        return [{"rois": np.array([[0, 0, 10, 10]], np.int32), "class_ids": np.ones(1, np.int32),
-                 "scores": np.ones(1), "box_masks": [np.ones((10, 10), bool)]} for _ in images]
+        return [one_box_result() for _ in images]
 
 
 @pytest.fixture
@@ -57,20 +57,19 @@ def run(fakes, pages, **kwargs):
     assert page_numbers == list(range(1, pages + 1))
 
 
-def test_batch_rule():
-    original = ds._batch_models
-    try:
-        ds._batch_models = {}
-        for keras, pages, batch, expected in [
-            (3, 31, 4, 1), (3, 32, 4, 4), (3, 100, 1, 1), (2, 100, 4, 1), (3, 3, 4, 1),
-        ]:
-            assert ds._choose_batch_size(pages, batch, keras) == expected, (keras, pages, batch)
-        ds._batch_models = {4: object()}
-        assert ds._choose_batch_size(4, 4, 3) == 4
-        assert ds._choose_batch_size(3, 4, 3) == 1
-        assert ds._choose_batch_size(4, 2, 3) == 1  # no model for batch size 2 yet
-    finally:
-        ds._batch_models = original
+def test_batch_rule(monkeypatch):
+    def choose(pages, batch, keras):
+        return ds._choose_batch_size(lambda: pages, batch, keras)
+
+    monkeypatch.setattr(ds, "_batch_models", {})
+    for keras, pages, batch, expected in [
+        (3, 31, 4, 1), (3, 32, 4, 4), (3, 100, 1, 1), (2, 100, 4, 1), (3, 3, 4, 1),
+    ]:
+        assert choose(pages, batch, keras) == expected, (keras, pages, batch)
+    monkeypatch.setattr(ds, "_batch_models", {4: object()})
+    assert choose(4, 4, 3) == 4
+    assert choose(3, 4, 3) == 1
+    assert choose(4, 2, 3) == 1  # no model for batch size 2 yet
 
 
 def test_a_short_file_builds_no_batch_model(fakes):
@@ -151,9 +150,7 @@ def test_padded_batches_match_single_pages():
 
     assert [number for *_, number in batched] == [1, 2, 3, 4, 5]
     for (segments, bboxes, _), (want_segments, want_bboxes, _) in zip(batched, single):
-        assert len(segments) == len(want_segments)
-        assert all(np.array_equal(a, b) for a, b in zip(segments, want_segments))
-        assert [tuple(map(int, b)) for b in bboxes] == [tuple(map(int, b)) for b in want_bboxes]
+        assert_same_segments((segments, bboxes), (want_segments, want_bboxes))
 
 
 @pytest.mark.parametrize("keras, batch_size", [(2, 4), (3, 1)])
