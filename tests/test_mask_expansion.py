@@ -1,3 +1,4 @@
+import pytest
 import numpy as np
 
 from decimer_segmentation.complete_structure import (
@@ -7,6 +8,9 @@ from decimer_segmentation.complete_structure import (
     expansion_coordination,
     detect_horizontal_and_vertical_lines,
 )
+
+# This module uses the old mask expansion on purpose.
+pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
 
 def test_binarize_image():

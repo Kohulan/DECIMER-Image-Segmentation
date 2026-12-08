@@ -1,3 +1,14 @@
+"""The old mask expansion, kept for code that calls it. The pipeline uses optimized_complete_structure."""
+
+import warnings
+
+warnings.warn(
+    "decimer_segmentation.complete_structure is the old mask expansion and will be removed; "
+    "the pipeline uses decimer_segmentation.optimized_complete_structure",
+    DeprecationWarning,
+    stacklevel=2,
+)
+
 import cv2
 import numpy as np
 import matplotlib.pyplot as plt
