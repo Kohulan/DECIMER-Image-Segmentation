@@ -415,15 +415,21 @@ for idx, segment in enumerate(segments):
 
 ### ⚡ Speed
 
-Page streaming and batching change only how fast the work is done, not the results.
+Page streaming and batching change only how fast the work is done, not the results (on a CPU; see the GPU note
+below).
 
-- **PDF pages are read one at a time**, so a long PDF needs no more memory than a short one. While the model looks at a
-  page, the next page is rendered and the previous one is cut into structures.
+- **PDF pages are read one at a time**, so the rendered pages are no longer all held in memory (1.6.0 rendered every
+  page first, at about 26 MB per page). In our test, a 200-page patent PDF on TensorFlow 2.22 stayed below 4.8 GB,
+  with the batch model and the 1,100 cut-outs it returned (334 MB) included. While the model looks at a page, the next
+  page is rendered and the previous one is cut into structures.
 - **Batching (TensorFlow 2.16 and newer):** `segment_chemical_structures_from_file` can send several pages to the model
   in one call, which makes the model about 15 to 35 % faster per page on CPU. It needs a second copy of the model (about
   10 s to build and 1.2 GB of memory, once per process), so a file is batched only where that pays: if it has 32 pages
-  or more, or if a batch model was built already in this process. `batch_size=4` is the default and `batch_size=1`
-  turns it off. On TensorFlow 2.15 and older, pages are never batched, so the results stay exactly those of 1.6.0.
+  or more (this builds the batch model), or if it has at least `batch_size` pages and the batch model for that
+  `batch_size` was built already in this process. So the first file of 32 pages or more in a process needs about
+  1.2 GB more memory than a shorter one. `batch_size=4` is the default and `batch_size=1` turns it off. On
+  TensorFlow 2.15 and older, and with `TF_USE_LEGACY_KERAS=1` (tf-keras), pages are never batched, so on
+  TensorFlow 2.15 and older the results stay exactly those of 1.6.0.
   On a GPU, cuDNN may choose a different algorithm for a batch, so batched GPU results can differ slightly.
 - **Threads on a server:** TensorFlow uses every CPU core by default. On a 60-core machine, 16 threads per process were
   almost as fast as 60 with less than half of the CPU time, so several processes with about 16 threads each process more

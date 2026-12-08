@@ -300,11 +300,12 @@ the file (my call; it changes nothing that runs).
   to `complete_structure`, with a `DeprecationWarning`. `import decimer_segmentation` imports neither
   `matplotlib` nor `skimage`, checked in a subprocess like
   `test_the_package_never_imports_pymupdf_unless_asked_to`.
-- **First-call alarm** (`slow`, `requires_model`): the first model call takes less than 20 times (raised from 10
-  after a ratio of 11.9 under heavy load on Keras 3.0.5; 5 to 6 on an idle machine) the
-  median of the next calls. This only catches the Keras 3 unrolling bug: without the wrapper the
-  ratio was about 45. It is not a speed target; with the fix the ratio is about 3 to 4, because the
-  first call includes graph building (my call).
+- **First-call alarm** (`slow`, `requires_model`): the first model call takes less than 20 times the
+  median of the next calls (my call). This only catches the Keras 3 unrolling bug: without the
+  wrapper the ratio was about 45. It is not a speed target. The first call includes graph building,
+  so even with the fix the ratio is well above 1: about 3 to 4 in the probe, 5 to 6 with the final
+  code on an idle machine, and 11.9 on Keras 3.0.5 while six test suites ran on the machine. The
+  limit was 10 until that 11.9 made the alarm fail without a bug.
 
 ## 8. Verification
 
