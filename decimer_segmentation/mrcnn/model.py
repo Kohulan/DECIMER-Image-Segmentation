@@ -84,6 +84,18 @@ class TimeDistributed(KL.Layer):
         super().__init__(**kwargs)
         self.layer = layer
 
+    def get_config(self):
+        config = super().get_config()
+        config["layer"] = KL.serialize(self.layer)
+        return config
+
+    @classmethod
+    def from_config(cls, config, custom_objects=None):
+        config = dict(config)
+        objects = {"BatchNorm": BatchNorm, **(custom_objects or {})}
+        layer = KL.deserialize(config.pop("layer"), custom_objects=objects)
+        return cls(layer, **config)
+
     def call(self, inputs, training=None):
         shape = tf.shape(inputs)
         x = tf.reshape(inputs, [-1] + list(inputs.shape[2:]))

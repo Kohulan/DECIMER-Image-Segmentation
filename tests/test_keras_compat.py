@@ -227,3 +227,24 @@ def test_legacy_keras_env_predicts_the_same():
     for mode in ("expand", "noexpand"):
         assert len(boxes[mode]) == len(golden[mode])
         assert np.abs(np.array(boxes[mode]) - np.array(golden[mode])).max() <= 2
+
+
+def test_time_distributed_config_round_trip():
+    layer = modellib.TimeDistributed(KL.Dense(3), name="wrapped_dense")
+
+    clone = modellib.TimeDistributed.from_config(layer.get_config())
+
+    assert clone.name == "wrapped_dense"
+    assert isinstance(clone.layer, KL.Dense)
+    assert clone.layer.units == 3
+
+
+def test_model_config_can_be_serialized(tmp_path):
+    """keras_model.get_config() and to_json() worked in 1.6.0 (TF <= 2.15) and must keep working."""
+    model = modellib.MaskRCNN("inference", ds.InferenceConfig(), str(tmp_path))
+
+    config = model.keras_model.get_config()
+    text = model.keras_model.to_json()
+
+    assert any(layer["name"] == "mrcnn_class_conv1" for layer in config["layers"])
+    assert "mrcnn_mask_deconv" in text
