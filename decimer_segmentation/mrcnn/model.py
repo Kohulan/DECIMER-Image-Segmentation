@@ -1280,10 +1280,14 @@ class MaskRCNN:
 
         return np.stack(molded_images), np.stack(image_metas), np.stack(windows)
 
-    def unmold_detections(
-        self, detections, mrcnn_mask, original_image_shape, image_shape, window
-    ):
-        """Convert detections to final format."""
+    @staticmethod
+    def _unmold_boxes(detections, mrcnn_mask, original_image_shape, image_shape, window):
+        """Detections in original image coordinates, each mask the size of its box.
+
+        Returns (boxes, class_ids, scores, box_masks): box_masks[i] is a bool array of shape
+        (y2 - y1, x2 - x1) for boxes[i] = (y1, x1, y2, x2), made as utils.unmold_mask makes the
+        full-page mask, without the zero padding around the box.
+        """
         zero_ix = np.where(detections[:, 4] == 0)[0]
         N = zero_ix[0] if zero_ix.shape[0] > 0 else detections.shape[0]
 
@@ -1310,20 +1314,21 @@ class MaskRCNN:
             class_ids = np.delete(class_ids, exclude_ix, axis=0)
             scores = np.delete(scores, exclude_ix, axis=0)
             masks = np.delete(masks, exclude_ix, axis=0)
-            N = class_ids.shape[0]
 
-        full_masks = []
-        for i in range(N):
-            full_mask = utils.unmold_mask(masks[i], boxes[i], original_image_shape)
-            full_masks.append(full_mask)
+        box_masks = [
+            utils.resize(mask, (y2 - y1, x2 - x1)) >= 0.5
+            for mask, (y1, x1, y2, x2) in zip(masks, boxes)
+        ]
+        return boxes, class_ids, scores, box_masks
 
-        full_masks = (
-            np.stack(full_masks, axis=-1)
-            if full_masks
-            else np.empty(original_image_shape[:2] + (0,))
+    def unmold_detections(
+        self, detections, mrcnn_mask, original_image_shape, image_shape, window
+    ):
+        """Convert detections to final format: full-page masks of shape (H, W, N)."""
+        boxes, class_ids, scores, box_masks = self._unmold_boxes(
+            detections, mrcnn_mask, original_image_shape, image_shape, window
         )
-
-        return boxes, class_ids, scores, full_masks
+        return boxes, class_ids, scores, _full_masks(boxes, box_masks, original_image_shape)
 
     def detect(
         self, images: List[np.ndarray], verbose: int = 0
@@ -1338,27 +1343,7 @@ class MaskRCNN:
         1.79 to 2.49 GB, linearly). predict_on_batch() stays flat (1.77 to 1.73 GB over 200
         calls), is about 30 % faster, and returns the same detections.
         """
-        assert self.mode == "inference", "Model must be in inference mode"
-        assert len(images) == self.config.BATCH_SIZE
-
-        molded_images, image_metas, windows = self.mold_inputs(images)
-
-        image_shape = molded_images[0].shape
-        anchors = self.get_anchors(image_shape)
-        anchors = np.broadcast_to(anchors, (self.config.BATCH_SIZE,) + anchors.shape)
-
-        # float32 numpy arrays in, as the tf.constant(..., dtype=tf.float32) inputs were before
-        inputs = [
-            np.asarray(molded_images, dtype=np.float32),
-            np.asarray(image_metas, dtype=np.float32),
-            np.asarray(anchors, dtype=np.float32),
-        ]
-
-        # numpy arrays out, in the order of the model definition
-        outputs = self.keras_model.predict_on_batch(inputs)
-
-        detections = outputs[0]
-        mrcnn_mask = outputs[3]
+        detections, mrcnn_mask, molded_images, windows = self._forward(images)
 
         results = []
         for i, image in enumerate(images):
@@ -1384,3 +1369,54 @@ class MaskRCNN:
             )
 
         return results
+
+    def detect_boxes(self, images: List[np.ndarray]) -> List[Dict[str, Any]]:
+        """Run detection like detect(), with box-sized masks.
+
+        Each result has "rois", "class_ids", "scores" and "box_masks": a list with one bool array
+        per detection, the size of its box. Written into a zero page at their boxes, they are the
+        "masks" detect() returns. The package uses this to avoid full-page arrays.
+        """
+        detections, mrcnn_mask, molded_images, windows = self._forward(images)
+        results = []
+        for i, image in enumerate(images):
+            rois, class_ids, scores, box_masks = self._unmold_boxes(
+                detections[i], mrcnn_mask[i], image.shape, molded_images[i].shape, windows[i]
+            )
+            results.append(
+                {"rois": rois, "class_ids": class_ids, "scores": scores, "box_masks": box_masks}
+            )
+        return results
+
+    def _forward(self, images: List[np.ndarray]):
+        """The forward pass: (detections, mrcnn_mask, molded_images, windows), numpy arrays."""
+        assert self.mode == "inference", "Model must be in inference mode"
+        assert len(images) == self.config.BATCH_SIZE
+
+        molded_images, image_metas, windows = self.mold_inputs(images)
+
+        image_shape = molded_images[0].shape
+        anchors = self.get_anchors(image_shape)
+        anchors = np.broadcast_to(anchors, (self.config.BATCH_SIZE,) + anchors.shape)
+
+        # float32 numpy arrays in, as the tf.constant(..., dtype=tf.float32) inputs were before
+        inputs = [
+            np.asarray(molded_images, dtype=np.float32),
+            np.asarray(image_metas, dtype=np.float32),
+            np.asarray(anchors, dtype=np.float32),
+        ]
+
+        # numpy arrays out, in the order of the model definition
+        outputs = self.keras_model.predict_on_batch(inputs)
+
+        return outputs[0], outputs[3], molded_images, windows
+
+
+def _full_masks(boxes, box_masks, image_shape) -> np.ndarray:
+    """Full-page masks (H, W, N), bool, from box-sized masks; (H, W, 0) float64 if there are none."""
+    if len(box_masks) == 0:
+        return np.empty(tuple(image_shape[:2]) + (0,))
+    full = np.zeros(tuple(image_shape[:2]) + (len(box_masks),), dtype=bool)
+    for i, ((y1, x1, y2, x2), mask) in enumerate(zip(boxes, box_masks)):
+        full[y1:y2, x1:x2, i] = mask
+    return full
