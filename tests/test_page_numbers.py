@@ -256,7 +256,7 @@ def test_a_file_without_pages_gives_empty_lists_and_a_warning(
     """pdfium and PyMuPDF refuse a PDF without pages, so there is no such file to read: the loader is replaced."""
     path = tmp_path / "paper.pdf"
     make_structure_pdf(path, [1])
-    monkeypatch.setattr(ds, "_load_images_from_file", lambda *args, **kwargs: [])
+    monkeypatch.setattr(ds, "_iter_images_from_file", lambda *args, **kwargs: iter([]))
     monkeypatch.setattr(ds, "get_model", lambda: pytest.fail("no page to look at"))
 
     with caplog.at_level(logging.WARNING, logger=ds.logger.name):

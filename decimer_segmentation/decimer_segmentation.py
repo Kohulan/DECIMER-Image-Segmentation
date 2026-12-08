@@ -29,7 +29,10 @@ os.environ["TF_ENABLE_ONEDNN_OPTS"] = "1"
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
 
 import contextlib
+import copy
+import importlib
 import logging
+import numbers
 from typing import List, Tuple, Union, Optional
 import threading
 
@@ -67,6 +70,13 @@ _model_warmed_up: bool = False
 
 # Neither PDFium nor PyMuPDF is thread-safe: one PDF is rendered at a time per process.
 _pdf_lock = threading.Lock()
+
+# Models that take several pages per call (Keras 3 only), by batch size; guarded by _model_lock.
+_batch_models: dict = {}
+# A file builds a batch model only if it has at least this many pages: building one costs about
+# 10 s and 1.2 GB once, and saves about 0.15 to 0.35 s per page after that.
+BATCH_MODEL_MIN_PAGES = 32
+DEFAULT_BATCH_SIZE = 4
 
 
 class InferenceConfig(moldetect.MolDetectConfig):
@@ -119,6 +129,11 @@ def get_model() -> modellib.MaskRCNN:
 
 def _load_model_internal() -> modellib.MaskRCNN:
     """Load model with TensorFlow optimizations."""
+    return _build_model(_inference_config)
+
+
+def _build_model(config) -> modellib.MaskRCNN:
+    """Build an inference model for `config` and load the trained weights (downloaded if missing)."""
 
     # PERFORMANCE: Enable graph optimizations
     try:
@@ -145,10 +160,61 @@ def _load_model_internal() -> modellib.MaskRCNN:
         download_trained_weights(MODEL_DOWNLOAD_URL, str(model_path))
         logger.info("Successfully downloaded the segmentation model weights!")
 
-    model = modellib.MaskRCNN(mode="inference", model_dir=".", config=_inference_config)
+    model = modellib.MaskRCNN(mode="inference", model_dir=".", config=config)
     model.load_weights(os.path.join(model_path, MODEL_FILENAME), by_name=True)
 
     return model
+
+
+def _keras_major() -> int:
+    """The major version of the Keras that the model is built with (tensorflow.keras).
+
+    2 on TensorFlow <= 2.15, and on newer TensorFlow with TF_USE_LEGACY_KERAS=1 (tf-keras);
+    3 on TensorFlow >= 2.16.
+    """
+    package = modellib.KL.Layer.__module__.split(".")[0]
+    return int(importlib.import_module(package).__version__.split(".")[0])
+
+
+def _build_batch_model(batch_size: int) -> modellib.MaskRCNN:
+    """A model that takes `batch_size` pages per call, with the current inference settings."""
+    config = copy.copy(_inference_config)
+    config.IMAGES_PER_GPU = batch_size
+    config.BATCH_SIZE = batch_size * config.GPU_COUNT
+    return _build_model(config)
+
+
+def _get_batch_model(batch_size: int) -> modellib.MaskRCNN:
+    """The batch model for `batch_size`, built on first use and kept until reset_model()."""
+    with _model_lock:
+        if batch_size not in _batch_models:
+            _batch_models[batch_size] = _build_batch_model(batch_size)
+        return _batch_models[batch_size]
+
+
+def _choose_batch_size(pages: int, batch_size: int, keras_major: Optional[int] = None) -> int:
+    """How many pages per model call a file of `pages` pages gets: 1 or batch_size.
+
+    Batches only on Keras 3 (on Keras 2 a batch can change the raw scores in the last float
+    digit), only for files with at least batch_size pages, and only where it pays: if the batch
+    model exists already, or if the file is long enough to pay for building it.
+    """
+    if keras_major is None:
+        keras_major = _keras_major()
+    if batch_size == 1 or keras_major < 3 or pages < batch_size:
+        return 1
+    if batch_size in _batch_models or pages >= BATCH_MODEL_MIN_PAGES:
+        return batch_size
+    return 1
+
+
+def _check_batch_size(batch_size) -> None:
+    if (
+        isinstance(batch_size, bool)
+        or not isinstance(batch_size, numbers.Integral)
+        or batch_size < 1
+    ):
+        raise ValueError(f"batch_size must be a positive integer, not {batch_size!r}")
 
 
 def _warmup_model(model: modellib.MaskRCNN) -> None:
@@ -208,6 +274,7 @@ def segment_chemical_structures_from_file(
     return_page_numbers: bool = False,
     *,
     pdf_backend: str = DEFAULT_PDF_BACKEND,
+    batch_size: int = DEFAULT_BATCH_SIZE,
     **kwargs,
 ) -> Union[
     List[np.ndarray],
@@ -227,6 +294,12 @@ def segment_chemical_structures_from_file(
             images): "pdfium" (the default; pypdfium2, Apache-2.0 / BSD-3-Clause)
             or "pymupdf" (PyMuPDF, AGPL-3.0, which is not installed by default:
             pip install "decimer-segmentation[pdf]").
+        batch_size: Pages per model call for long files (default 4; 1 turns batching off).
+            Batching needs Keras 3 (TensorFlow 2.16 or newer; on older TensorFlow every page
+            is a call of its own) and gives the same results. A file is batched if it has at
+            least batch_size pages and the batch model exists already, or if it has at least
+            BATCH_MODEL_MIN_PAGES (32) pages, which builds that model (about 10 s and 1.2 GB
+            more memory, once per process).
 
     Returns:
         List of segmented chemical structure images as numpy arrays.
@@ -238,10 +311,12 @@ def segment_chemical_structures_from_file(
         an image file is on page 1).
 
     Raises:
-        ValueError: pdf_backend is not one of PDF_BACKENDS.
+        ValueError: pdf_backend is not one of PDF_BACKENDS, or batch_size is not a positive
+            integer.
         ImportError: pdf_backend="pymupdf" for a PDF, and PyMuPDF is not installed.
     """
     _check_pdf_backend(pdf_backend)
+    _check_batch_size(batch_size)
 
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"Input file not found: {file_path}")
@@ -249,22 +324,21 @@ def segment_chemical_structures_from_file(
     if "poppler_path" in kwargs:
         logger.warning("poppler_path parameter is deprecated and ignored")
 
-    images_with_pages = _load_images_from_file(file_path, pdf_backend)
+    size = _choose_batch_size(_count_pages(file_path, pdf_backend), batch_size)
+    pages = _iter_images_from_file(file_path, pdf_backend)
 
-    if not images_with_pages:
-        logger.warning(f"No images could be extracted from {file_path}")
-
-    # Process all images sequentially (model can't parallelize)
     all_segments = []
     all_bboxes = []
     all_page_numbers = []
-    for image, page_number in images_with_pages:
-        segments, bboxes = segment_chemical_structures(
-            image, expand, return_bboxes=True
-        )
+    any_page = False
+    for segments, bboxes, page_number in _segment_pages(pages, size, expand):
+        any_page = True
         all_segments.extend(segments)
         all_bboxes.extend(bboxes)
         all_page_numbers.extend([page_number] * len(segments))
+
+    if not any_page:
+        logger.warning(f"No images could be extracted from {file_path}")
 
     if not (return_bboxes or return_page_numbers):
         return all_segments
@@ -454,14 +528,9 @@ def segment_chemical_structures(
         List of segmented structure images, optionally with bounding boxes.
         If return_bboxes is True, returns a tuple of (segments, bboxes).
     """
-    if image is None or image.size == 0:
+    image = _prepare_image(image)
+    if image is None:
         return ([], []) if return_bboxes else []
-
-    # Ensure BGR format
-    if len(image.shape) == 2:
-        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-    elif image.shape[2] == 4:
-        image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
 
     # Box-sized masks all the way: no (H, W, N) array unless it is drawn
     result = get_model().detect_boxes([image])[0]
@@ -472,6 +541,47 @@ def segment_chemical_structures(
 
     segments, bboxes = _segments_from_items(image, items)
     return (segments, bboxes) if return_bboxes else segments
+
+
+def _prepare_image(image: np.ndarray) -> Optional[np.ndarray]:
+    """The image in BGR order (from gray or BGRA as well), or None for an empty image."""
+    if image is None or image.size == 0:
+        return None
+    if len(image.shape) == 2:
+        return cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+    if image.shape[2] == 4:
+        return cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
+    return image
+
+
+def _segment_pages(pages, size: int, expand: bool):
+    """(segments, bboxes, page_number) for each (image, page_number) of `pages`, in order.
+
+    With size 1, each page is a model call of its own (the batch-1 model). With a larger size,
+    `size` pages go through the batch model per call; the last group is filled up with copies
+    of its last page, whose results are dropped.
+    """
+    group = []
+    for image, page_number in pages:
+        group.append((_prepare_image(image), page_number))
+        if len(group) == size:
+            yield from _segment_group(group, size, expand)
+            group = []
+    if group:
+        yield from _segment_group(group, size, expand)
+
+
+def _segment_group(group, size: int, expand: bool):
+    images = [image for image, _ in group if image is not None]
+    if images:
+        model = get_model() if size == 1 else _get_batch_model(size)
+        padded = images + [images[-1]] * (size - len(images))
+        results = iter(model.detect_boxes(padded)[: len(images)])
+    for image, page_number in group:
+        if image is None:
+            yield [], [], page_number
+        else:
+            yield (*_postprocess_page(image, next(results), expand), page_number)
 
 
 # The segment and box that 1.7.0 gave for a mask without any pixel.
@@ -774,7 +884,7 @@ def set_inference_config(
         detection_max_instances: Max detections (default: 50, original: 100)
         detection_min_confidence: Min confidence (default: 0.7)
     """
-    if _model is not None:
+    if _model is not None or _batch_models:
         logger.warning(
             "Config changes won't take effect - model already loaded. Call reset_model() first."
         )
@@ -793,6 +903,7 @@ def reset_model() -> None:
     with _model_lock:
         _model = None
         _model_warmed_up = False
+        _batch_models.clear()
 
     logger.info("Model reset. New config will apply on next load.")
 
@@ -836,9 +947,8 @@ def main():
     output_dir = args.output or f"{args.input}_output"
     segment_dir = os.path.join(output_dir, "segments")
 
-    logger.info("Loading model...")
-    get_model()
-
+    # The model is loaded by the file function: one page at a time, or a batch model for a long
+    # file on Keras 3. Loading the one-page model here first would build both for a long file.
     logger.info(f"Processing: {args.input}")
     segments = segment_chemical_structures_from_file(
         args.input, expand=not args.no_expand, pdf_backend=args.pdf_backend

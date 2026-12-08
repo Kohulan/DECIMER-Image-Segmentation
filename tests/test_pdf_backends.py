@@ -714,3 +714,18 @@ def test_count_pages(tmp_path):
     assert ds._count_pages(str(pdf), "pdfium") == 3
     assert ds._count_pages(str(png), "pdfium") == 1
     assert not ds._pdf_lock.locked()
+
+
+def test_the_command_line_loads_no_model_before_reading_the_file(monkeypatch, tmp_path):
+    """The file function loads the model it needs: one page at a time or a batch model, not both."""
+    calls = []
+    monkeypatch.setattr(ds, "get_model", lambda: pytest.fail("model loaded before the file"))
+    monkeypatch.setattr(
+        ds, "segment_chemical_structures_from_file",
+        lambda *args, **kwargs: calls.append((args, kwargs)) or [],
+    )
+    monkeypatch.setattr(sys, "argv", ["decimer-segmentation", "-i", str(tmp_path / "x.pdf")])
+
+    ds.main()
+
+    assert len(calls) == 1
