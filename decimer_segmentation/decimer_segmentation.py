@@ -28,13 +28,16 @@ os.environ["TF_CUDNN_USE_AUTOTUNE"] = "1"
 os.environ["TF_ENABLE_ONEDNN_OPTS"] = "1"
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
 
+import collections
 import contextlib
 import copy
 import importlib
 import logging
 import numbers
+import queue
 from typing import List, Tuple, Union, Optional
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import argparse
 import cv2
@@ -560,28 +563,109 @@ def _segment_pages(pages, size: int, expand: bool):
     With size 1, each page is a model call of its own (the batch-1 model). With a larger size,
     `size` pages go through the batch model per call; the last group is filled up with copies
     of its last page, whose results are dropped.
+
+    The three stages overlap: a thread renders the next pages (at most `size` ahead), the
+    calling thread runs the model (only this thread calls TensorFlow), and a second thread
+    post-processes the previous group. Results keep page order. An error in any stage is raised
+    here, after both threads have stopped and `pages` has been closed.
     """
+    stop = threading.Event()
+    rendered = queue.Queue(maxsize=size)
+    renderer = threading.Thread(
+        target=_render_pages, args=(pages, rendered, stop), name="decimer-render", daemon=True
+    )
+    renderer.start()
+    postprocessor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="decimer-post")
+    pending = collections.deque()
+    try:
+        for group in _groups(rendered, size):
+            results = _detect_group(group, size)
+            pending.append(postprocessor.submit(_postprocess_group, group, results, expand))
+            while len(pending) > 1:
+                yield from pending.popleft().result()
+        while pending:
+            yield from pending.popleft().result()
+    finally:
+        stop.set()
+        for future in pending:
+            future.cancel()
+        postprocessor.shutdown(wait=True)
+        renderer.join()
+
+
+_END = object()
+
+
+class _Failure:
+    """An exception raised in the render thread, passed to the calling thread."""
+
+    def __init__(self, error: BaseException):
+        self.error = error
+
+
+def _put_unless_stopped(target: queue.Queue, item, stop: threading.Event) -> bool:
+    while not stop.is_set():
+        try:
+            target.put(item, timeout=0.05)
+            return True
+        except queue.Full:
+            continue
+    return False
+
+
+def _render_pages(pages, rendered: queue.Queue, stop: threading.Event) -> None:
+    """Render thread: move (image, page_number) items from `pages` into `rendered`, then _END."""
+    final = _END
+    try:
+        for image, page_number in pages:
+            if not _put_unless_stopped(rendered, (_prepare_image(image), page_number), stop):
+                return
+    except BaseException as error:  # noqa: B036 - handed to the calling thread
+        final = _Failure(error)
+    finally:
+        close = getattr(pages, "close", None)
+        if close is not None:
+            close()  # a PDF document is closed here, in the thread that read it
+        _put_unless_stopped(rendered, final, stop)
+
+
+def _groups(rendered: queue.Queue, size: int):
+    """Groups of up to `size` rendered pages, in order; raises what the render thread raised."""
     group = []
-    for image, page_number in pages:
-        group.append((_prepare_image(image), page_number))
+    while True:
+        item = rendered.get()
+        if item is _END:
+            break
+        if isinstance(item, _Failure):
+            raise item.error
+        group.append(item)
         if len(group) == size:
-            yield from _segment_group(group, size, expand)
+            yield group
             group = []
     if group:
-        yield from _segment_group(group, size, expand)
+        yield group
 
 
-def _segment_group(group, size: int, expand: bool):
+def _detect_group(group, size: int) -> list:
+    """The model's detect_boxes() results for the non-empty images of `group` (calling thread)."""
     images = [image for image, _ in group if image is not None]
-    if images:
-        model = get_model() if size == 1 else _get_batch_model(size)
-        padded = images + [images[-1]] * (size - len(images))
-        results = iter(model.detect_boxes(padded)[: len(images)])
+    if not images:
+        return []
+    model = get_model() if size == 1 else _get_batch_model(size)
+    padded = images + [images[-1]] * (size - len(images))
+    return model.detect_boxes(padded)[: len(images)]
+
+
+def _postprocess_group(group, results: list, expand: bool) -> list:
+    """(segments, bboxes, page_number) for every page of `group`, from the model's results."""
+    results = iter(results)
+    output = []
     for image, page_number in group:
         if image is None:
-            yield [], [], page_number
+            output.append(([], [], page_number))
         else:
-            yield (*_postprocess_page(image, next(results), expand), page_number)
+            output.append((*_postprocess_page(image, next(results), expand), page_number))
+    return output
 
 
 # The segment and box that 1.7.0 gave for a mask without any pixel.
