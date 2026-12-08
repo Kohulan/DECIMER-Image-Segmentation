@@ -144,7 +144,9 @@ def test_every_weighted_layer_is_in_the_weights_file(fresh_model):
 def test_first_call_is_not_unrolled(fresh_model):
     _, first, median = fresh_model
 
-    assert first < 10 * median, f"first call {first:.1f} s, later calls {median:.1f} s"
+    # The first call also builds the graph: about 5 to 6 times a later call on an idle machine,
+    # up to about 12 under heavy load. Keras 3's own TimeDistributed made it about 45 times.
+    assert first < 20 * median, f"first call {first:.1f} s, later calls {median:.1f} s"
 
 
 class ThreeClassConfig(ds.InferenceConfig):
