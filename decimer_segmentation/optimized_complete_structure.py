@@ -13,7 +13,6 @@ from __future__ import annotations
 import cv2
 import numpy as np
 from typing import List, Tuple
-from concurrent.futures import ThreadPoolExecutor
 import warnings
 
 # Suppress warnings for cleaner output
@@ -43,66 +42,136 @@ def complete_structure_mask(
         debug: If True, display intermediate results (requires matplotlib)
 
     Returns:
-        Expanded masks array of shape (height, width, num_masks)
+        Expanded masks array of shape (height, width, num_masks), without duplicates
     """
     if mask_array.size == 0 or mask_array.shape[2] == 0:
         return mask_array
 
-    # Step 1: Binarize the image
-    binarized = _binarize_image_fast(image_array, threshold=0.72)
+    height, width = image_array.shape[:2]
+    boxes, crops = [], []
+    for index in range(mask_array.shape[2]):
+        item = _tight((0, 0), mask_array[:, :, index].astype(bool, copy=False))
+        if item is None:
+            boxes.append((0, 0, 0, 0))
+            crops.append(np.zeros((0, 0), dtype=bool))
+        else:
+            boxes.append(item[0])
+            crops.append(item[1])
 
+    items = _expand_box_masks(image_array, boxes, crops, max_depiction_size, debug=debug)
+
+    expanded = np.zeros((height, width, len(items)), dtype=bool)
+    for index, item in enumerate(items):
+        if item is not None:
+            (y0, x0, y1, x1), crop = item
+            expanded[y0:y1, x0:x1, index] = crop
+    return expanded
+
+
+def _tight(origin, mask: np.ndarray):
+    """((y0, x0, y1, x1), crop) of the pixels of `mask`, a box mask whose top left corner is at
+    `origin` = (y, x) on the page; None if it has no pixel. The coordinates are np.int64."""
+    rows = np.flatnonzero(mask.any(axis=1))
+    if rows.size == 0:
+        return None
+    cols = np.flatnonzero(mask.any(axis=0))
+    r0, r1, c0, c1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+    y, x = np.int64(origin[0]), np.int64(origin[1])
+    return (y + r0, x + c0, y + r1, x + c1), mask[r0:r1, c0:c1]
+
+
+def _expand_box_masks(
+    image: np.ndarray,
+    boxes,
+    box_masks,
+    max_depiction_size: Tuple[int, int],
+    debug: bool = False,
+) -> list:
+    """
+    Expand box-sized masks to complete structures: the expansion of complete_structure_mask,
+    without full-page arrays per mask.
+
+    Args:
+        image: The page (BGR, or gray)
+        boxes: (y1, x1, y2, x2) per mask, in page pixels
+        box_masks: bool masks, box_masks[i] of shape (y2 - y1, x2 - x1)
+        max_depiction_size: (height, width) for the line detection thresholds
+        debug: If True, display intermediate results (requires matplotlib)
+
+    Returns:
+        One item per distinct expanded mask, in the order of first occurrence: ((y0, x0, y1, x1),
+        crop) with np.int64 coordinates and the bool crop at that tight box, or None for a mask
+        without any pixel.
+    """
+    height, width = image.shape[:2]
+
+    # Page level, as before: binarize, erode, find the lines to exclude, label the components.
+    binarized = _binarize_image_fast(image, threshold=0.72)
     if debug:
         _debug_plot(binarized, "Binarized Image")
-
-    # Step 2: Apply erosion to clean up the image
-    blur_factor = max(2, image_array.shape[1] // 185)
+    blur_factor = max(2, width // 185)
     kernel = np.ones((blur_factor, blur_factor), dtype=np.uint8)
-
-    # Use OpenCV for faster morphological operations
     eroded = cv2.erode(binarized.astype(np.uint8) * 255, kernel, iterations=1) > 127
-
     if debug:
         _debug_plot(eroded, "Eroded Image")
 
-    # Step 3: Detect exclusion regions (lines, tables, etc.)
+    segmentation_mask = np.zeros((height, width), dtype=bool)
+    for (y1, x1, y2, x2), mask in zip(boxes, box_masks):
+        segmentation_mask[y1:y2, x1:x2] |= mask
     exclusion_mask = _create_exclusion_mask(
-        binarized=binarized,
-        eroded=eroded,
-        mask_array=mask_array,
-        max_depiction_size=max_depiction_size,
-        kernel=kernel,
-        debug=debug,
+        binarized, eroded, segmentation_mask, max_depiction_size, kernel, debug=debug
+    )
+    working = eroded.copy()
+    working[exclusion_mask] = True  # excluded pixels count as white background
+    if debug:
+        _debug_plot(working, "Working Image with Exclusions")
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (~working).astype(np.uint8), connectivity=8
     )
 
-    # Step 4: Create the working image with exclusions applied
-    working_image = eroded.copy()
-    working_image[exclusion_mask] = True  # Set exclusion regions to white (background)
+    selected = np.zeros(count, dtype=bool)
+    seen = set()
+    items = []
+    for (y1, x1, _, _), mask in zip(boxes, box_masks):
+        item = _expand_one(_tight((y1, x1), mask), working, labels, stats, selected)
+        key = None if item is None else (*item[0], item[1].tobytes())
+        if key not in seen:
+            seen.add(key)
+            items.append(item)
+    return items
 
-    if debug:
-        _debug_plot(working_image, "Working Image with Exclusions")
 
-    # Step 5: Expand each mask
-    num_masks = mask_array.shape[2]
+def _expand_one(item, working, labels, stats, selected):
+    """Expand one tight (box, crop) mask to the components its seed pixels touch.
 
-    if num_masks <= 3:
-        # Sequential processing for small numbers
-        expanded_masks = [
-            _expand_single_mask(mask_array[:, :, i], working_image, exclusion_mask)
-            for i in range(num_masks)
-        ]
-    else:
-        # Parallel processing for larger numbers
-        expanded_masks = _expand_masks_parallel(
-            mask_array, working_image, exclusion_mask
-        )
-
-    # Step 6: Filter duplicates efficiently
-    unique_masks = _filter_duplicate_masks(expanded_masks)
-
-    if not unique_masks:
-        return np.empty((image_array.shape[0], image_array.shape[1], 0), dtype=bool)
-
-    return np.stack(unique_masks, axis=-1)
+    Seeds are the dark pixels of the mask in the inner 80 % of its box (at most about 1000 of
+    them, every step-th in row order); a mask without seeds stays as it is.
+    """
+    if item is None:
+        return None
+    (y0, x0, y1, x1), crop = item
+    y_margin = (y1 - 1 - y0) * 0.1
+    x_margin = (x1 - 1 - x0) * 0.1
+    iy0, iy1 = int(y0 + y_margin), int(y1 - 1 - y_margin) + 1
+    ix0, ix1 = int(x0 + x_margin), int(x1 - 1 - x_margin) + 1
+    seeds = crop[iy0 - y0:iy1 - y0, ix0 - x0:ix1 - x0] & ~working[iy0:iy1, ix0:ix1]
+    seed_y, seed_x = np.nonzero(seeds)
+    if seed_y.size == 0:
+        return item
+    step = max(1, seed_y.size // 1000)
+    found = np.unique(labels[iy0:iy1, ix0:ix1][seed_y[::step], seed_x[::step]])
+    found = found[found > 0]  # 0 is the background
+    if found.size == 0:
+        return None
+    left = stats[found, cv2.CC_STAT_LEFT]
+    top = stats[found, cv2.CC_STAT_TOP]
+    right = (left + stats[found, cv2.CC_STAT_WIDTH]).max()
+    bottom = (top + stats[found, cv2.CC_STAT_HEIGHT]).max()
+    top, left = top.min(), left.min()
+    selected[found] = True
+    crop = selected[labels[top:bottom, left:right]]
+    selected[found] = False
+    return (np.int64(top), np.int64(left), np.int64(bottom), np.int64(right)), crop
 
 
 def _binarize_image_fast(image: np.ndarray, threshold: float = 0.72) -> np.ndarray:
@@ -122,6 +191,11 @@ def _binarize_image_fast(image: np.ndarray, threshold: float = 0.72) -> np.ndarr
     else:
         gray = image
 
+    if gray.dtype == np.uint8:
+        # The same float32 expression as below, evaluated once for each of the 256 values.
+        table = (np.arange(256, dtype=np.uint8).astype(np.float32) / 255.0) > threshold
+        return cv2.LUT(gray, table.astype(np.uint8)).view(bool)
+
     # Normalize to 0-1 range
     normalized = gray.astype(np.float32) / 255.0
 
@@ -131,7 +205,7 @@ def _binarize_image_fast(image: np.ndarray, threshold: float = 0.72) -> np.ndarr
 def _create_exclusion_mask(
     binarized: np.ndarray,
     eroded: np.ndarray,
-    mask_array: np.ndarray,
+    segmentation_mask: np.ndarray,
     max_depiction_size: Tuple[int, int],
     kernel: np.ndarray,
     debug: bool = False,
@@ -142,7 +216,7 @@ def _create_exclusion_mask(
     Args:
         binarized: Binarized image
         eroded: Eroded image
-        mask_array: Original detection masks
+        segmentation_mask: Union of the detection masks (H, W), bool
         max_depiction_size: Max structure size for line detection thresholds
         kernel: Morphological kernel
         debug: Whether to display debug plots
@@ -157,7 +231,6 @@ def _create_exclusion_mask(
         _debug_plot(hv_lines, "Horizontal/Vertical Lines")
 
     # Detect arbitrary lines using Hough transform
-    segmentation_mask = np.any(mask_array, axis=2)
     hough_lines = _detect_hough_lines(binarized, max_depiction_size, segmentation_mask)
 
     # Dilate Hough lines to create buffer zone
@@ -297,30 +370,6 @@ def _line_intersects_structure(
     return False
 
 
-def _expand_single_mask(
-    mask: np.ndarray, working_image: np.ndarray, exclusion_mask: np.ndarray
-) -> np.ndarray:
-    """
-    Expand a single mask to capture complete structure.
-
-    Args:
-        mask: Binary mask for a single structure
-        working_image: Processed image (True = background)
-        exclusion_mask: Regions to exclude from expansion
-
-    Returns:
-        Expanded binary mask
-    """
-    # Find seed pixels within the mask
-    seeds = _get_seed_pixels(mask, working_image, exclusion_mask)
-
-    if not seeds:
-        return mask
-
-    # Use connected components to expand from seeds
-    return _flood_fill_from_seeds(working_image, seeds)
-
-
 def _get_seed_pixels(
     mask: np.ndarray, image: np.ndarray, exclusion_mask: np.ndarray
 ) -> List[Tuple[int, int]]:
@@ -416,39 +465,6 @@ def _flood_fill_from_seeds(
         expanded_mask |= labels == label
 
     return expanded_mask
-
-
-def _expand_masks_parallel(
-    mask_array: np.ndarray, working_image: np.ndarray, exclusion_mask: np.ndarray
-) -> List[np.ndarray]:
-    """
-    Expand multiple masks in parallel.
-
-    Args:
-        mask_array: Array of masks, shape (h, w, num_masks)
-        working_image: Processed image
-        exclusion_mask: Exclusion regions
-
-    Returns:
-        List of expanded masks
-    """
-    num_masks = mask_array.shape[2]
-
-    def expand_mask_wrapper(i: int) -> Tuple[int, np.ndarray]:
-        expanded = _expand_single_mask(
-            mask_array[:, :, i], working_image, exclusion_mask
-        )
-        return i, expanded
-
-    expanded_masks = [None] * num_masks
-
-    with ThreadPoolExecutor(max_workers=min(4, num_masks)) as executor:
-        futures = [executor.submit(expand_mask_wrapper, i) for i in range(num_masks)]
-        for future in futures:
-            i, expanded = future.result()
-            expanded_masks[i] = expanded
-
-    return expanded_masks
 
 
 def _filter_duplicate_masks(masks: List[np.ndarray]) -> List[np.ndarray]:
