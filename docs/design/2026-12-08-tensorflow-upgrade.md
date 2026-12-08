@@ -23,7 +23,7 @@ My calls (the owner can overrule them):
 - One wrapper path for both Keras versions, with a fallback (5.3).
 - Version 1.7.0 set by hand, as was done for 1.6.0 (5.6).
 - Delete the dead `release_please.yml` (6.5).
-- The first-call test is only an alarm: the first call must take less than 10 times a normal call (7).
+- The guard against the Keras 3 unrolling bug counts graph operations, not seconds (7).
 - CI installs the setups with pip, not tox (5.7).
 - `numpy>=1.22` as the minimum, and one TensorFlow line without the macOS branch (5.6).
 
@@ -300,12 +300,12 @@ the file (my call; it changes nothing that runs).
   to `complete_structure`, with a `DeprecationWarning`. `import decimer_segmentation` imports neither
   `matplotlib` nor `skimage`, checked in a subprocess like
   `test_the_package_never_imports_pymupdf_unless_asked_to`.
-- **First-call alarm** (`slow`, `requires_model`): the first model call takes less than 20 times the
-  median of the next calls (my call). This only catches the Keras 3 unrolling bug: without the
-  wrapper the ratio was about 45. It is not a speed target. The first call includes graph building,
-  so even with the fix the ratio is well above 1: about 3 to 4 in the probe, 5 to 6 with the final
-  code on an idle machine, and 11.9 on Keras 3.0.5 while six test suites ran on the machine. The
-  limit was 10 until that 11.9 made the alarm fail without a bug.
+- **The graph does not grow with the ROI count** (`slow`; no weights needed): the traced inference
+  graph has the same number of operations with the default 500/100 ROIs as with 50/10. Keras 3's own
+  `TimeDistributed` unrolls the ROI axis: 55058 against 9248 operations on TF 2.22, and a first call
+  of about 70 s. With the package's wrapper both give 4316 (2997 on TF 2.15). This replaced a timing
+  alarm (first call under 10, then 20 times a later call), which failed without a bug on a loaded
+  machine (ratio 11.9); a count of operations does not depend on the load (owner decision).
 
 ## 8. Verification
 

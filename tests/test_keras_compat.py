@@ -102,28 +102,19 @@ def test_model_module_uses_no_private_keras_api():
 
 
 @pytest.fixture(scope="module")
-def fresh_model(tmp_path_factory):
-    """A model built and loaded here, never called before: (model, first call s, median s)."""
+def loaded_model(tmp_path_factory):
+    """A model built and loaded with the trained weights here."""
     model = modellib.MaskRCNN(
         "inference", ds.InferenceConfig(), str(tmp_path_factory.mktemp("logs"))
     )
     model.load_weights(weights_path(), by_name=True)
-    page = golden_pages()["test_page_p001"]
-    start = time.perf_counter()
-    model.detect([page])
-    first = time.perf_counter() - start
-    later = []
-    for _ in range(3):
-        start = time.perf_counter()
-        model.detect([page])
-        later.append(time.perf_counter() - start)
-    return model, first, statistics.median(later)
+    return model
 
 
 @pytest.mark.requires_model
 @pytest.mark.slow
-def test_every_weighted_layer_is_in_the_weights_file(fresh_model):
-    model = fresh_model[0]
+def test_every_weighted_layer_is_in_the_weights_file(loaded_model):
+    model = loaded_model
     with h5py.File(weights_path(), "r") as handle:
         group = weights_file_group(handle)
         layer_names = decoded(group.attrs["layer_names"])
@@ -139,14 +130,30 @@ def test_every_weighted_layer_is_in_the_weights_file(fresh_model):
             assert model_shapes == file_shapes, layer.name
 
 
-@pytest.mark.requires_model
-@pytest.mark.slow
-def test_first_call_is_not_unrolled(fresh_model):
-    _, first, median = fresh_model
+class FewRoisConfig(ds.InferenceConfig):
+    POST_NMS_ROIS_INFERENCE = 50  # 500 in InferenceConfig: the class head's ROI axis
+    DETECTION_MAX_INSTANCES = 10  # 100 in InferenceConfig: the mask head's ROI axis
 
-    # The first call also builds the graph: about 5 to 6 times a later call on an idle machine,
-    # up to about 12 under heavy load. Keras 3's own TimeDistributed made it about 45 times.
-    assert first < 20 * median, f"first call {first:.1f} s, later calls {median:.1f} s"
+
+def traced_op_count(config, tmp_path) -> int:
+    """The number of operations in the traced inference graph of a model for `config`."""
+    model = modellib.MaskRCNN("inference", config, str(tmp_path))
+    specs = [tf.TensorSpec([1] + list(i.shape[1:]), i.dtype) for i in model.keras_model.inputs]
+    function = tf.function(lambda inputs: model.keras_model(inputs, training=False))
+    return len(function.get_concrete_function(specs).graph.get_operations())
+
+
+@pytest.mark.slow
+def test_model_graph_does_not_grow_with_the_roi_count(tmp_path):
+    """Keras 3's own TimeDistributed unrolls the ROI axis: its graph has 55058 operations with
+    500/100 ROIs and 9248 with 50/10 (TF 2.22), and the first call took about 70 s. The package's
+    TimeDistributed gives the same graph for any ROI count (4316 operations on TF 2.22, 2997 on
+    TF 2.15). This counts operations instead of timing the first call, so a busy machine cannot
+    make it fail."""
+    default = traced_op_count(ds.InferenceConfig(), tmp_path / "default")
+    few = traced_op_count(FewRoisConfig(), tmp_path / "few")
+
+    assert default == few, f"{default} operations with 500/100 ROIs, {few} with 50/10"
 
 
 class ThreeClassConfig(ds.InferenceConfig):
