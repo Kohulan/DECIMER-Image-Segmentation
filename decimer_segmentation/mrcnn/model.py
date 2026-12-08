@@ -1152,7 +1152,10 @@ class MaskRCNN:
     def load_weights(
         self, filepath: str, by_name: bool = False, exclude: Optional[List[str]] = None
     ) -> None:
-        """Load model weights from a Keras .h5 file (Keras 2 and Keras 3).
+        """Load model weights from a legacy Keras HDF5 file (Keras 2 and Keras 3).
+
+        The file name must end in .h5 or .hdf5 (Keras 3 picks the loader by the name, and reads
+        "*.weights.h5" as its own newer format).
 
         With `exclude`, the named layers keep the weights they have now. Layers whose shapes
         differ from the file (another class count, for example) are skipped.

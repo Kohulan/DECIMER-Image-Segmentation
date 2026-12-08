@@ -154,3 +154,15 @@ def test_padded_batches_match_single_pages():
         assert len(segments) == len(want_segments)
         assert all(np.array_equal(a, b) for a, b in zip(segments, want_segments))
         assert [tuple(map(int, b)) for b in bboxes] == [tuple(map(int, b)) for b in want_bboxes]
+
+
+@pytest.mark.parametrize("keras, batch_size", [(2, 4), (3, 1)])
+def test_no_page_count_when_batching_is_off(fakes, monkeypatch, keras, batch_size):
+    monkeypatch.setattr(ds, "_keras_major", lambda: keras)
+
+    def count(path, backend):
+        raise AssertionError("the PDF was opened only to count its pages")
+
+    monkeypatch.setattr(ds, "_count_pages", count)
+
+    run(fakes, 5, batch_size=batch_size)

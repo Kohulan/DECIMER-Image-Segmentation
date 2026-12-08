@@ -263,3 +263,32 @@ def test_an_error_and_a_failing_close_raise_without_a_hang(monkeypatch):
     assert not caller.is_alive(), "the call hangs"
     assert pages.closed
     assert [type(error) for error in outcome] == [ValueError]
+
+
+def test_the_pages_are_closed_when_the_caller_stops_early(monkeypatch, tmp_path):
+    closed = []
+
+    class FailingSegments:
+        def __iter__(self):
+            raise RuntimeError("the caller stops here")
+
+    def segment_pages(pages, size, expand):
+        try:
+            yield FailingSegments(), [], 1
+            yield [], [], 2
+        finally:
+            closed.append(True)  # stops the threads and closes the PDF in the real one
+
+    monkeypatch.setattr(ds, "_segment_pages", segment_pages)
+    monkeypatch.setattr(ds, "_count_pages", lambda *args: 2)
+    monkeypatch.setattr(ds, "_iter_images_from_file", lambda *args: iter([]))
+    path = tmp_path / "paper.pdf"
+    path.write_bytes(b"")
+
+    with pytest.raises(RuntimeError, match="the caller stops here") as error:
+        ds.segment_chemical_structures_from_file(str(path), batch_size=1)
+
+    # The traceback is still alive here, as in a notebook after an error. The generator must be
+    # closed anyway (CPython frees the loop's iterator when the error leaves the function; a
+    # generator kept in a local variable would stay open with its threads and PDF).
+    assert error.traceback and closed == [True]

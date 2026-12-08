@@ -299,10 +299,12 @@ def segment_chemical_structures_from_file(
             pip install "decimer-segmentation[pdf]").
         batch_size: Pages per model call for long files (default 4; 1 turns batching off).
             Batching needs Keras 3 (TensorFlow 2.16 or newer; on older TensorFlow every page
-            is a call of its own) and gives the same results. A file is batched if it has at
-            least batch_size pages and the batch model exists already, or if it has at least
-            BATCH_MODEL_MIN_PAGES (32) pages, which builds that model (about 10 s and 1.2 GB
-            more memory, once per process).
+            is a call of its own) and gives the same results on a CPU (on a GPU, cuDNN may
+            choose another algorithm for a batch, so results can differ slightly). A file is
+            batched if it has at least batch_size pages and the batch model for this
+            batch_size exists already, or if it has at least 32 pages, which builds that model
+            (about 10 s and 1.2 GB more memory). Each batch_size used builds a model of its
+            own, kept until reset_model().
 
     Returns:
         List of segmented chemical structure images as numpy arrays.
@@ -327,7 +329,10 @@ def segment_chemical_structures_from_file(
     if "poppler_path" in kwargs:
         logger.warning("poppler_path parameter is deprecated and ignored")
 
-    size = _choose_batch_size(_count_pages(file_path, pdf_backend), batch_size)
+    if batch_size == 1 or _keras_major() < 3:
+        size = 1  # no batching, so the page count is not needed (it opens the PDF once more)
+    else:
+        size = _choose_batch_size(_count_pages(file_path, pdf_backend), batch_size)
     pages = _iter_images_from_file(file_path, pdf_backend)
 
     all_segments = []
