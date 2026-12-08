@@ -17,7 +17,10 @@ from concurrent.futures import ThreadPoolExecutor
 import warnings
 
 # Suppress warnings for cleaner output
-warnings.filterwarnings("ignore", category=np.VisibleDeprecationWarning)
+# np.exceptions exists from NumPy 1.25; NumPy 2 has the warning only there.
+warnings.filterwarnings(
+    "ignore", category=getattr(np, "exceptions", np).VisibleDeprecationWarning
+)
 
 
 def complete_structure_mask(
@@ -245,8 +248,8 @@ def _detect_hough_lines(
     # Create exclusion mask
     exclusion = np.zeros_like(img_uint8, dtype=np.uint8)
 
-    for line in lines:
-        x1, y1, x2, y2 = line[0]
+    # OpenCV 4 returns the lines as (N, 1, 4), OpenCV 5 as (N, 4)
+    for x1, y1, x2, y2 in lines.reshape(-1, 4):
 
         # Check if line passes through structure regions
         if _line_intersects_structure(x1, y1, x2, y2, segmentation_mask):

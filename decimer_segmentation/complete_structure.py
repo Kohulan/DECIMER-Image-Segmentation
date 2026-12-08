@@ -188,8 +188,8 @@ def detect_lines(
     exclusion_mask = np.zeros_like(image)
     if lines is None:
         return exclusion_mask
-    for line in lines:
-        x1, y1, x2, y2 = line[0]
+    # OpenCV 4 returns the lines as (N, 1, 4), OpenCV 5 as (N, 4)
+    for x1, y1, x2, y2 in lines.reshape(-1, 4):
         # Check if any of the lines is in a chemical structure depiction
         points = find_equidistant_points(x1, y1, x2, y2, num_points=7)
         points_in_structure = False
