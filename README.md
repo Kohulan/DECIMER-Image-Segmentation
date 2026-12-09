@@ -14,6 +14,8 @@
   <a href="https://zenodo.org/badge/latestdoi/268631290"><img src="https://zenodo.org/badge/268631290.svg" alt="Code DOI"></a>
 </p>
 
+<p align="center"><code>pip install decimer-segmentation</code></p>
+
 <p align="center">
   <b><a href="https://decimer.ai">Try it at decimer.ai</a></b>
   &nbsp;·&nbsp; <a href="#install">Install</a>
