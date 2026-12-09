@@ -457,10 +457,6 @@ the open-source projects we build on, TensorFlow and Mask R-CNN.
   <a href="https://star-history.com/#Kohulan/DECIMER-Image-Segmentation&Date"><img src="https://api.star-history.com/svg?repos=Kohulan/DECIMER-Image-Segmentation&type=Date" alt="Star history chart"></a>
 </p>
 
-<p align="center">
-  <img src="https://repobeats.axiom.co/api/embed/5a62f88de9624eca3a4bbfbdde6126fb8fb4c65d.svg" alt="Repobeats analytics image">
-</p>
-
 ## Contributing
 
 We welcome contributions! Please feel free to submit a pull request.
