@@ -1,4 +1,4 @@
-"""For a file, rendering, the model and the post-processing run at the same time (speed design S6).
+"""For a file, rendering, the model and the post-processing run at the same time.
 
 Only the calling thread calls the model; results keep page order; an error anywhere is raised in the
 caller, with every thread stopped and the PDF closed.

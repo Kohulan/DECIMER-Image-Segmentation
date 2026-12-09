@@ -1,4 +1,5 @@
-"""Batching pages per model call, on Keras 3, for files where it pays (docs/design/2026-12-08-speed.md S5)."""
+"""Batching pages per model call, on Keras 3, for files where it pays (32 pages or more, or a batch model
+that exists already)."""
 
 import os
 

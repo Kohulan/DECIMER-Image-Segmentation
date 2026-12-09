@@ -1,5 +1,5 @@
 """With the real model, the box route gives the segments of 1.7.0, and the file route gives the
-segments of single pages at every batch size (docs/design/2026-12-08-speed.md, section 5).
+segments of single pages at every batch size.
 
 The other identity tests use synthetic masks; these use the model's own masks.
 """
