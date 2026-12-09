@@ -206,11 +206,16 @@ def test_reconfigured_model_is_rebuilt_and_predicts():
         ds.reset_model()
 
 
+# A stuck child prints the stack of every thread and exits after 9 minutes, so the test fails with
+# the place where it stopped instead of blocking the run (one CI run hung here for 2 hours).
 LEGACY_KERAS_SCRIPT = (
+    "import faulthandler\n"
+    "faulthandler.dump_traceback_later(540, exit=True)\n"
     "import json\n"
     "from tests.golden import golden_pages, predict_boxes\n"
     "print(json.dumps(predict_boxes(golden_pages()['test_page_p001'])))\n"
 )
+LEGACY_KERAS_TIMEOUT = 600  # seconds; a backstop if the child cannot even print its stacks
 
 
 @pytest.mark.requires_model
@@ -229,8 +234,9 @@ def test_legacy_keras_env_predicts_the_same():
         env=env,
         capture_output=True,
         text=True,
+        timeout=LEGACY_KERAS_TIMEOUT,
     )
-    assert completed.returncode == 0, completed.stderr[-2000:]
+    assert completed.returncode == 0, completed.stderr[-4000:]
     boxes = json.loads(completed.stdout.strip().splitlines()[-1])
     golden = json.loads(GOLDEN_JSON.read_text())["pages"]["test_page_p001"]
 
