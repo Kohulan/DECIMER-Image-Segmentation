@@ -115,10 +115,23 @@ def mock_model_detection(monkeypatch):
 
         return masks, bboxes, scores
 
-    # Patch the get_mrcnn_results function
+    class MockModel:
+        """The same 2 detections as a model; the pipeline asks it for box-sized masks."""
+
+        def detect(self, images, verbose=0):
+            masks, bboxes, scores = mock_get_mrcnn_results(images[0])
+            return [{"masks": masks, "rois": np.array(bboxes), "scores": np.array(scores)}]
+
+        def detect_boxes(self, images):
+            from tests.helpers import boxes_from_detect
+
+            return boxes_from_detect(self.detect(images))
+
+    # Patch the model the pipeline uses
     import decimer_segmentation.decimer_segmentation as ds
 
-    monkeypatch.setattr(ds, "get_mrcnn_results", mock_get_mrcnn_results)
+    model = MockModel()
+    monkeypatch.setattr(ds, "get_model", lambda: model)
 
 
 @pytest.fixture
@@ -156,6 +169,10 @@ def pytest_collection_modifyitems(config, items):
         str(pystow.join("DECIMER-Segmentation_model")), "mask_rcnn_molecule.h5"
     )
     model_available = os.path.exists(model_path)
+
+    # CI sets DECIMER_REQUIRE_MODEL=1: there the tests that need the model must run, not skip.
+    if not model_available and os.environ.get("DECIMER_REQUIRE_MODEL") == "1":
+        raise pytest.UsageError(f"DECIMER_REQUIRE_MODEL=1 but no weights at {model_path}")
 
     if not model_available:
         skip_model = pytest.mark.skip(reason="Model weights not available")

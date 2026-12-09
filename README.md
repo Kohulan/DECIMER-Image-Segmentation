@@ -154,6 +154,10 @@ An intelligent post-processing workflow ensures that potentially incomplete mask
 
 ### 🐍 Prerequisites
 
+**Supported versions:** Python 3.10 to 3.14, TensorFlow 2.12 to 2.22 (Keras 2 up to TensorFlow 2.15, Keras 3 from
+TensorFlow 2.16), NumPy 1 and 2, OpenCV 4 and 5. The package works with the TensorFlow that you already have in that
+range; pip does not change it.
+
 We strongly recommend using a Conda environment for seamless dependency management.
 
 #### Install Miniconda (if not already installed)
@@ -233,6 +237,21 @@ On the command line: `python3 segment_structures_in_document.py document.pdf --p
 installed, `pdf_backend="pymupdf"` raises an `ImportError` that tells you how to install it. Images (PNG, JPEG, ...) and
 numpy arrays need neither reader.
 
+**Changed in 1.7.0 (upgrading needs no code change):**
+
+- TensorFlow 2.12 to 2.22 are supported, with Keras 2 and with Keras 3, and so are NumPy 2, OpenCV 5 and Python 3.12 to
+  3.14. The functions, their arguments and their results are the same as in 1.6.0: on TensorFlow 2.12 to 2.15 the
+  predictions are identical, and on newer TensorFlow the same boxes and cut-outs were found on the reference pages.
+- `import decimer_segmentation` no longer imports the old mask expansion (`decimer_segmentation.complete_structure`),
+  so it no longer imports matplotlib and scikit-image. The old names at package level (`complete_structure_mask`,
+  `binarize_image`, `expand_masks`, ...) still work, but give a `DeprecationWarning`: they will be removed. The
+  pipeline uses `decimer_segmentation.optimized_complete_structure`.
+- `numba`, `IPython` and `requests` are no longer installed with the package; it never used them. Install them yourself
+  if your own code needs them.
+- Faster, with the same results: masks are kept at the size of their structure instead of the whole page, PDF pages are
+  read one at a time, and for files the stages overlap. Long files can be batched on TensorFlow 2.16 and newer (see
+  [Speed](#-speed)). `segment_chemical_structures_from_file` has a new keyword argument, `batch_size`.
+
 **Changed in 1.6.0:**
 
 - PDFs are read with pypdfium2 instead of PyMuPDF, which is no longer installed with the package. The two readers draw the
@@ -269,8 +288,8 @@ Process entire documents with a single command:
 # Segment structures from a PDF or image file
 python3 segment_structures_in_document.py your_document.pdf
 
-# Output will be saved in a folder named after your input file
-# e.g., your_document/ containing all segmented structures
+# The segments are saved in your_document.pdf_output/segments/
+# (or in <dir>/segments/ with --output_dir <dir>)
 ```
 
 ### Python API
@@ -394,6 +413,38 @@ for idx, segment in enumerate(segments):
     print(f"Structure {idx}: {segment.shape}")
 ```
 
+### ⚡ Speed
+
+Page streaming and batching change only how fast the work is done, not the results (on a CPU; see the GPU note
+below).
+
+- **PDF pages are read one at a time**, so the rendered pages are no longer all held in memory (1.6.0 rendered every
+  page first, at about 26 MB per page). In our test, a 200-page patent PDF on TensorFlow 2.22 stayed below 4.8 GB,
+  with the batch model and the 1,100 cut-outs it returned (334 MB) included. While the model looks at a page, the next
+  page is rendered and the previous one is cut into structures.
+- **Batching (TensorFlow 2.16 and newer):** `segment_chemical_structures_from_file` can send several pages to the model
+  in one call, which makes the model about 15 to 35 % faster per page on CPU. It needs a second copy of the model (about
+  10 s to build and 1.2 GB of memory, once per process), so a file is batched only where that pays: if it has 32 pages
+  or more (this builds the batch model), or if it has at least `batch_size` pages and the batch model for that
+  `batch_size` was built already in this process. So the first file of 32 pages or more in a process needs about
+  1.2 GB more memory than a shorter one. `batch_size=4` is the default and `batch_size=1` turns it off. On
+  TensorFlow 2.15 and older, and with `TF_USE_LEGACY_KERAS=1` (tf-keras), pages are never batched, so on
+  TensorFlow 2.15 and older the results stay exactly those of 1.6.0.
+  On a GPU, cuDNN may choose a different algorithm for a batch, so batched GPU results can differ slightly.
+- **Threads on a server:** TensorFlow uses every CPU core by default. On a 60-core machine, 16 threads per process were
+  almost as fast as 60 with less than half of the CPU time, so several processes with about 16 threads each process more
+  pages per minute. Set it before the model is loaded, for example
+  `tf.config.threading.set_intra_op_parallelism_threads(16)`, or the environment variable `TF_NUM_INTRAOP_THREADS=16`.
+  (On our 39 test pages, 4, 16 and 60 threads gave identical results; floating-point sums can in principle depend on
+  the thread count.)
+
+```python
+# A long PDF in a process that keeps the model: batching is used from the first long file on
+segments, page_numbers = segment_chemical_structures_from_file(
+    "long_document.pdf", return_page_numbers=True, batch_size=4
+)
+```
+
 ### 📓 Interactive Tutorial
 
 For more comprehensive examples and interactive demonstrations, check out our **[Jupyter Notebook](https://github.com/Kohulan/DECIMER-Image-Segmentation/blob/master/DECIMER_Segmentation_notebook.ipynb)**!
@@ -429,7 +480,7 @@ Ensure you have:
 
 The Mask R-CNN model is publicly available and ready to use:
 
-**[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.10142866.svg)](https://doi.org/10.5281/zenodo.10142866)**
+**[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.10663579.svg)](https://doi.org/10.5281/zenodo.10663579)** (version 1.2.0 of the model, the one the package downloads)
 
 ### 🎓 Model Architecture
 

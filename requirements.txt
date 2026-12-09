@@ -1,8 +1,9 @@
 # DECIMER Image Segmentation Dependencies
 
 # Core machine learning and deep learning frameworks
-tensorflow>=2.12.0,<=2.15.1
-numpy>=1.2.0
+# Keras 2 (TF 2.12-2.15) and Keras 3 (TF 2.16+); the limit is the newest tested TensorFlow
+tensorflow>=2.12.0,<2.23
+numpy>=1.22
 scipy
 pystow
 
@@ -17,13 +18,6 @@ pypdfium2>=4.30.0,<6
 # Optional alternative PDF reader, AGPL-3.0 (pdf_backend="pymupdf"), not installed
 # by default; to install it: pip install "decimer-segmentation[pdf]"
 # PyMuPDF
-
-# Interactive computing
-IPython
-
-# Additional scientific computing (commonly used with the above packages)
-requests
-numba
 
 # Development and testing dependencies (optional)
 pytest

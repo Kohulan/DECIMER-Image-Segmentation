@@ -8,7 +8,7 @@ Optimized for production performance 2024
 
 Performance Optimizations Applied:
 - Model warmup to eliminate cold-start latency
-- Reduced proposal counts (POST_NMS_ROIS: 1000→500, DETECTION_MAX: 100→50)
+- Reduced proposal count (POST_NMS_ROIS_INFERENCE: 1000→500)
 - cuDNN autotuning for GPU operations
 - TensorFlow graph optimizations
 
@@ -28,10 +28,16 @@ os.environ["TF_CUDNN_USE_AUTOTUNE"] = "1"
 os.environ["TF_ENABLE_ONEDNN_OPTS"] = "1"
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
 
+import collections
 import contextlib
+import copy
+import importlib
 import logging
+import numbers
+import queue
 from typing import List, Tuple, Union, Optional
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import argparse
 import cv2
@@ -40,6 +46,7 @@ import pystow
 import tensorflow as tf
 
 from .optimized_complete_structure import complete_structure_mask
+from .optimized_complete_structure import _expand_items, _items_to_masks, _tight
 from .mrcnn import model as modellib
 from .mrcnn import visualize
 from .mrcnn import moldetect
@@ -66,6 +73,13 @@ _model_warmed_up: bool = False
 
 # Neither PDFium nor PyMuPDF is thread-safe: one PDF is rendered at a time per process.
 _pdf_lock = threading.Lock()
+
+# Models that take several pages per call (Keras 3 only), by batch size; guarded by _model_lock.
+_batch_models: dict = {}
+# A file builds a batch model only if it has at least this many pages: building one costs about
+# 10 s and 1.2 GB once, and saves about 0.15 to 0.35 s per page after that.
+BATCH_MODEL_MIN_PAGES = 32
+DEFAULT_BATCH_SIZE = 4
 
 
 class InferenceConfig(moldetect.MolDetectConfig):
@@ -118,6 +132,11 @@ def get_model() -> modellib.MaskRCNN:
 
 def _load_model_internal() -> modellib.MaskRCNN:
     """Load model with TensorFlow optimizations."""
+    return _build_model(_inference_config)
+
+
+def _build_model(config) -> modellib.MaskRCNN:
+    """Build an inference model for `config` and load the trained weights (downloaded if missing)."""
 
     # PERFORMANCE: Enable graph optimizations
     try:
@@ -144,10 +163,66 @@ def _load_model_internal() -> modellib.MaskRCNN:
         download_trained_weights(MODEL_DOWNLOAD_URL, str(model_path))
         logger.info("Successfully downloaded the segmentation model weights!")
 
-    model = modellib.MaskRCNN(mode="inference", model_dir=".", config=_inference_config)
+    model = modellib.MaskRCNN(mode="inference", model_dir=".", config=config)
     model.load_weights(os.path.join(model_path, MODEL_FILENAME), by_name=True)
 
     return model
+
+
+def _keras_major() -> int:
+    """The major version of the Keras that the model is built with (tensorflow.keras).
+
+    2 on TensorFlow <= 2.15, and on newer TensorFlow with TF_USE_LEGACY_KERAS=1 (tf-keras);
+    3 on TensorFlow >= 2.16.
+    """
+    package = modellib.KL.Layer.__module__.split(".")[0]
+    return int(importlib.import_module(package).__version__.split(".")[0])
+
+
+def _build_batch_model(batch_size: int) -> modellib.MaskRCNN:
+    """A model that takes `batch_size` pages per call, with the current inference settings."""
+    config = copy.copy(_inference_config)
+    config.IMAGES_PER_GPU = batch_size
+    config.BATCH_SIZE = batch_size * config.GPU_COUNT
+    return _build_model(config)
+
+
+def _get_batch_model(batch_size: int) -> modellib.MaskRCNN:
+    """The batch model for `batch_size`, built on first use and kept until reset_model()."""
+    with _model_lock:
+        if batch_size not in _batch_models:
+            _batch_models[batch_size] = _build_batch_model(batch_size)
+        return _batch_models[batch_size]
+
+
+def _choose_batch_size(count_pages, batch_size: int, keras_major: Optional[int] = None) -> int:
+    """How many pages per model call a file gets: 1 or batch_size.
+
+    Batches only on Keras 3 (on Keras 2 a batch can change the raw scores in the last float
+    digit), only for files with at least batch_size pages, and only where it pays: if the batch
+    model exists already, or if the file is long enough to pay for building it. `count_pages()`
+    gives the page count; it is called only when batching is possible (for a PDF it opens the
+    document once more).
+    """
+    if keras_major is None:
+        keras_major = _keras_major()
+    if batch_size == 1 or keras_major < 3:
+        return 1
+    pages = count_pages()
+    if pages < batch_size:
+        return 1
+    if batch_size in _batch_models or pages >= BATCH_MODEL_MIN_PAGES:
+        return batch_size
+    return 1
+
+
+def _check_batch_size(batch_size) -> None:
+    if (
+        isinstance(batch_size, bool)
+        or not isinstance(batch_size, numbers.Integral)
+        or batch_size < 1
+    ):
+        raise ValueError(f"batch_size must be a positive integer, not {batch_size!r}")
 
 
 def _warmup_model(model: modellib.MaskRCNN) -> None:
@@ -207,6 +282,7 @@ def segment_chemical_structures_from_file(
     return_page_numbers: bool = False,
     *,
     pdf_backend: str = DEFAULT_PDF_BACKEND,
+    batch_size: int = DEFAULT_BATCH_SIZE,
     **kwargs,
 ) -> Union[
     List[np.ndarray],
@@ -226,6 +302,14 @@ def segment_chemical_structures_from_file(
             images): "pdfium" (the default; pypdfium2, Apache-2.0 / BSD-3-Clause)
             or "pymupdf" (PyMuPDF, AGPL-3.0, which is not installed by default:
             pip install "decimer-segmentation[pdf]").
+        batch_size: Pages per model call for long files (default 4; 1 turns batching off).
+            Batching needs Keras 3 (TensorFlow 2.16 or newer; on older TensorFlow every page
+            is a call of its own) and gives the same results on a CPU (on a GPU, cuDNN may
+            choose another algorithm for a batch, so results can differ slightly). A file is
+            batched if it has at least batch_size pages and the batch model for this
+            batch_size exists already, or if it has at least 32 pages, which builds that model
+            (about 10 s and 1.2 GB more memory). Each batch_size used builds a model of its
+            own, kept until reset_model().
 
     Returns:
         List of segmented chemical structure images as numpy arrays.
@@ -237,10 +321,12 @@ def segment_chemical_structures_from_file(
         an image file is on page 1).
 
     Raises:
-        ValueError: pdf_backend is not one of PDF_BACKENDS.
+        ValueError: pdf_backend is not one of PDF_BACKENDS, or batch_size is not a positive
+            integer.
         ImportError: pdf_backend="pymupdf" for a PDF, and PyMuPDF is not installed.
     """
     _check_pdf_backend(pdf_backend)
+    _check_batch_size(batch_size)
 
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"Input file not found: {file_path}")
@@ -248,22 +334,24 @@ def segment_chemical_structures_from_file(
     if "poppler_path" in kwargs:
         logger.warning("poppler_path parameter is deprecated and ignored")
 
-    images_with_pages = _load_images_from_file(file_path, pdf_backend)
+    size = _choose_batch_size(lambda: _count_pages(file_path, pdf_backend), batch_size)
+    pages = _iter_images_from_file(file_path, pdf_backend)
 
-    if not images_with_pages:
-        logger.warning(f"No images could be extracted from {file_path}")
-
-    # Process all images sequentially (model can't parallelize)
     all_segments = []
     all_bboxes = []
     all_page_numbers = []
-    for image, page_number in images_with_pages:
-        segments, bboxes = segment_chemical_structures(
-            image, expand, return_bboxes=True
-        )
-        all_segments.extend(segments)
-        all_bboxes.extend(bboxes)
-        all_page_numbers.extend([page_number] * len(segments))
+    any_page = False
+    # closing(): the threads stop and the PDF is closed at once, also when this loop is left
+    # by an error
+    with contextlib.closing(_segment_pages(pages, size, expand)) as results:
+        for segments, bboxes, page_number in results:
+            any_page = True
+            all_segments.extend(segments)
+            all_bboxes.extend(bboxes)
+            all_page_numbers.extend([page_number] * len(segments))
+
+    if not any_page:
+        logger.warning(f"No images could be extracted from {file_path}")
 
     if not (return_bboxes or return_page_numbers):
         return all_segments
@@ -283,10 +371,25 @@ def _load_images_from_file(
     Returns:
         List of (image, page_number) tuples. Page numbers are 1-indexed.
     """
+    return list(_iter_images_from_file(file_path, pdf_backend))
+
+
+def _iter_images_from_file(file_path: str, pdf_backend: str = DEFAULT_PDF_BACKEND):
+    """(image, page_number) for every page of a PDF, one at a time, or (image, 1) for an image."""
     if file_path.lower().endswith(".pdf"):
-        return _load_pdf_pages(file_path, pdf_backend)
+        yield from _iter_pdf_pages(file_path, pdf_backend)
     else:
-        return [(img, 1) for img in _load_single_image(file_path)]
+        for image in _load_single_image(file_path):
+            yield image, 1
+
+
+def _count_pages(file_path: str, pdf_backend: str = DEFAULT_PDF_BACKEND) -> int:
+    """The number of pages of a PDF (read without rendering), or 1 for an image file."""
+    if not file_path.lower().endswith(".pdf"):
+        return 1
+    open_pdf, _ = _pdf_backend_functions(pdf_backend)
+    with _pdf_lock, contextlib.closing(open_pdf(file_path)) as document:
+        return len(document)
 
 
 def _check_pdf_backend(pdf_backend: str) -> None:
@@ -359,28 +462,52 @@ def _render_page_pymupdf(document, index: int) -> np.ndarray:
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
+def _pdf_backend_functions(pdf_backend: str):
+    """(open_pdf, render_page) of a PDF backend."""
+    _check_pdf_backend(pdf_backend)
+    if pdf_backend == "pymupdf":
+        return _open_pdf_pymupdf, _render_page_pymupdf
+    return _open_pdf_pdfium, _render_page_pdfium
+
+
+def _iter_pdf_pages(pdf_path: str, pdf_backend: str = DEFAULT_PDF_BACKEND):
+    """Render the pages of a PDF one at a time, in page order, at 300 DPI as BGR uint8 arrays.
+
+    Yields (image, page_number) tuples, page numbers counted from 1. Only one page is held at a
+    time. Neither PDFium nor PyMuPDF is thread-safe: every call into the library (open, page
+    count, render, close) holds _pdf_lock, and the lock is free between pages. The document is
+    closed when the pages run out, when rendering fails, and when the caller stops early.
+    """
+    open_pdf, render_page = _pdf_backend_functions(pdf_backend)
+    with _pdf_lock:
+        document = open_pdf(pdf_path)
+        try:
+            pages = len(document)
+        except BaseException:
+            document.close()
+            raise
+    try:
+        for index in range(pages):
+            with _pdf_lock:
+                image = render_page(document, index)
+            yield image, index + 1
+    finally:
+        with _pdf_lock:
+            document.close()
+
+
 def _load_pdf_pages(
     pdf_path: str, pdf_backend: str = DEFAULT_PDF_BACKEND
 ) -> List[Tuple[np.ndarray, int]]:
     """Render all pages of a PDF, in page order, at 300 DPI as BGR uint8 arrays.
 
-    The pages are rendered one after the other from one open document, which is
-    closed afterwards: neither PDFium nor PyMuPDF is thread-safe, and a plain loop
-    was also the fastest way to render a long PDF with PyMuPDF.
+    The pages come from _iter_pdf_pages: one open document, rendered one page after the other,
+    closed afterwards.
 
     Returns:
         List of (image, page_number) tuples. Page numbers are 1-indexed.
     """
-    _check_pdf_backend(pdf_backend)
-    if pdf_backend == "pymupdf":
-        open_pdf, render_page = _open_pdf_pymupdf, _render_page_pymupdf
-    else:
-        open_pdf, render_page = _open_pdf_pdfium, _render_page_pdfium
-
-    with _pdf_lock, contextlib.closing(open_pdf(pdf_path)) as document:
-        return [
-            (render_page(document, index), index + 1) for index in range(len(document))
-        ]
+    return list(_iter_pdf_pages(pdf_path, pdf_backend))
 
 
 def _load_single_image(image_path: str) -> List[np.ndarray]:
@@ -410,26 +537,182 @@ def segment_chemical_structures(
         List of segmented structure images, optionally with bounding boxes.
         If return_bboxes is True, returns a tuple of (segments, bboxes).
     """
-    if image is None or image.size == 0:
+    image = _prepare_image(image)
+    if image is None:
         return ([], []) if return_bboxes else []
 
-    # Ensure BGR format
+    # Box-sized masks all the way: no (H, W, N) array unless it is drawn
+    result = get_model().detect_boxes([image])[0]
+    items = _page_items(image, result, expand)
+
+    if visualization and len(items) > 0:
+        _visualize_results(image, _items_to_masks(items, image.shape), _items_to_bboxes(items))
+
+    segments, bboxes = _segments_from_items(image, items)
+    return (segments, bboxes) if return_bboxes else segments
+
+
+def _prepare_image(image: np.ndarray) -> Optional[np.ndarray]:
+    """The image in BGR order (from gray or BGRA as well), or None for an empty image."""
+    if image is None or image.size == 0:
+        return None
     if len(image.shape) == 2:
-        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-    elif image.shape[2] == 4:
-        image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
+        return cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+    if image.shape[2] == 4:
+        return cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
+    return image
 
-    # Get masks
-    if expand:
-        masks = get_expanded_masks(image)
-    else:
-        masks, _, _ = get_mrcnn_results(image)
 
-    # Apply masks to extract segments
-    segments, bboxes = apply_masks(image, masks)
+def _segment_pages(pages, size: int, expand: bool):
+    """(segments, bboxes, page_number) for each (image, page_number) of `pages`, in order.
 
-    if visualization and len(bboxes) > 0:
-        _visualize_results(image, masks, bboxes)
+    With size 1, each page is a model call of its own (the batch-1 model). With a larger size,
+    `size` pages go through the batch model per call; the last group is filled up with copies
+    of its last page, whose results are dropped.
+
+    The three stages overlap: a thread renders the next pages (at most `size` ahead), the
+    calling thread runs the model (only this thread calls TensorFlow), and a second thread
+    post-processes the previous group. Results keep page order. An error in any stage is raised
+    here, after both threads have stopped and `pages` has been closed.
+    """
+    stop = threading.Event()
+    rendered = queue.Queue(maxsize=size)
+    renderer = threading.Thread(
+        target=_render_pages, args=(pages, rendered, stop), name="decimer-render", daemon=True
+    )
+    postprocessor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="decimer-post")
+    pending = collections.deque()
+    renderer.start()
+    try:
+        for group in _groups(rendered, size):
+            results = _detect_group(group, size)
+            pending.append(postprocessor.submit(_postprocess_group, group, results, expand))
+            if len(pending) > 1:  # post-processing runs one group behind the model
+                yield from pending.popleft().result()
+        if pending:
+            yield from pending.popleft().result()
+    finally:
+        stop.set()
+        postprocessor.shutdown(wait=True, cancel_futures=True)
+        renderer.join()
+
+
+_END = object()  # the last item of the render queue (or the exception that ended rendering)
+
+
+def _put_unless_stopped(target: queue.Queue, item, stop: threading.Event) -> bool:
+    while not stop.is_set():
+        try:
+            target.put(item, timeout=0.05)
+            return True
+        except queue.Full:
+            continue
+    return False
+
+
+def _render_pages(pages, rendered: queue.Queue, stop: threading.Event) -> None:
+    """Render thread: move (image, page_number) items from `pages` into `rendered`, then _END,
+    or the first exception (of rendering, or of closing `pages`) in its place."""
+    final = _END
+    try:
+        for image, page_number in pages:
+            if not _put_unless_stopped(rendered, (_prepare_image(image), page_number), stop):
+                break
+    except BaseException as error:  # noqa: B036 - handed to the calling thread
+        final = error
+    try:
+        close = getattr(pages, "close", None)
+        if close is not None:
+            close()  # a PDF document is closed here, in the thread that read it
+    except BaseException as error:  # noqa: B036 - handed to the calling thread
+        if final is _END:
+            final = error
+    _put_unless_stopped(rendered, final, stop)  # the caller waits for this item
+
+
+def _groups(rendered: queue.Queue, size: int):
+    """Groups of up to `size` rendered pages, in order; raises what the render thread raised."""
+    group = []
+    while True:
+        item = rendered.get()
+        if item is _END:
+            break
+        if isinstance(item, BaseException):
+            raise item
+        group.append(item)
+        if len(group) == size:
+            yield group
+            group = []
+    if group:
+        yield group
+
+
+def _detect_group(group, size: int) -> list:
+    """The model's detect_boxes() results for the non-empty images of `group` (calling thread)."""
+    images = [image for image, _ in group if image is not None]
+    if not images:
+        return []
+    model = get_model() if size == 1 else _get_batch_model(size)
+    padded = images + [images[-1]] * (size - len(images))
+    return model.detect_boxes(padded)[: len(images)]
+
+
+def _postprocess_group(group, results: list, expand: bool) -> list:
+    """(segments, bboxes, page_number) for every page of `group`, from the model's results."""
+    results = iter(results)
+    output = []
+    for image, page_number in group:
+        if image is None:
+            output.append(([], [], page_number))
+        else:
+            output.append((*_postprocess_page(image, next(results), expand), page_number))
+    return output
+
+
+# The box, and the segment, that 1.7.0 gave for a mask without any pixel.
+_EMPTY_BOX = (0, 0, 0, 0)
+
+
+def _empty_segment():
+    return np.zeros((1, 1, 4), dtype=np.uint8), _EMPTY_BOX
+
+
+def _page_items(image: np.ndarray, result: dict, expand: bool) -> list:
+    """The masks of one page as (tight box, crop) items (None: a mask without pixels).
+
+    `result` is a MaskRCNN.detect_boxes() result. With expand, the masks are expanded and
+    de-duplicated (as get_expanded_masks does); without, they are the model's masks in its order.
+    """
+    rois = result["rois"]
+    items = [_tight((y1, x1), mask) for (y1, x1, _, _), mask in zip(rois, result["box_masks"])]
+    if expand and items:
+        return _expand_items(image, items, _determine_depiction_size_with_buffer(rois.tolist()))
+    return items
+
+
+def _cutout(image: np.ndarray, box, crop: np.ndarray) -> np.ndarray:
+    """The BGRA segment of `image` at `box`: white (and opaque) where `crop` is False."""
+    y0, x0, y1, x1 = box
+    rgba = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2BGRA)
+    rgba[~crop] = 255
+    return rgba
+
+
+def _items_to_bboxes(items: list) -> list:
+    return [_EMPTY_BOX if item is None else item[0] for item in items]
+
+
+def _segments_from_items(image: np.ndarray, items: list):
+    """Segments and boxes of the items, in reading order, as segment_chemical_structures returns them."""
+    segments, bboxes = [], []
+    for item in items:
+        if item is None:
+            segment, box = _empty_segment()
+        else:
+            box, crop = item
+            segment = _cutout(image, box, crop)
+        segments.append(segment)
+        bboxes.append(box)
 
     # Sort in reading order and filter empty
     if segments:
@@ -444,8 +727,12 @@ def segment_chemical_structures(
             segments, bboxes = list(segments), list(bboxes)
         else:
             segments, bboxes = [], []
+    return segments, bboxes
 
-    return (segments, bboxes) if return_bboxes else segments
+
+def _postprocess_page(image: np.ndarray, result: dict, expand: bool):
+    """(segments, bboxes) of one page from its MaskRCNN.detect_boxes() result."""
+    return _segments_from_items(image, _page_items(image, result, expand))
 
 
 def _visualize_results(
@@ -673,7 +960,7 @@ def set_inference_config(
         detection_max_instances: Max detections (default: 50, original: 100)
         detection_min_confidence: Min confidence (default: 0.7)
     """
-    if _model is not None:
+    if _model is not None or _batch_models:
         logger.warning(
             "Config changes won't take effect - model already loaded. Call reset_model() first."
         )
@@ -692,6 +979,7 @@ def reset_model() -> None:
     with _model_lock:
         _model = None
         _model_warmed_up = False
+        _batch_models.clear()
 
     logger.info("Model reset. New config will apply on next load.")
 
@@ -735,9 +1023,8 @@ def main():
     output_dir = args.output or f"{args.input}_output"
     segment_dir = os.path.join(output_dir, "segments")
 
-    logger.info("Loading model...")
-    get_model()
-
+    # The model is loaded by the file function: one page at a time, or a batch model for a long
+    # file on Keras 3. Loading the one-page model here first would build both for a long file.
     logger.info(f"Processing: {args.input}")
     segments = segment_chemical_structures_from_file(
         args.input, expand=not args.no_expand, pdf_backend=args.pdf_backend

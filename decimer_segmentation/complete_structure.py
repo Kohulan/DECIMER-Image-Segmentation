@@ -1,3 +1,14 @@
+"""The old mask expansion, kept for code that calls it. The pipeline uses optimized_complete_structure."""
+
+import warnings
+
+warnings.warn(
+    "decimer_segmentation.complete_structure is the old mask expansion and will be removed; "
+    "the pipeline uses decimer_segmentation.optimized_complete_structure",
+    DeprecationWarning,
+    stacklevel=2,
+)
+
 import cv2
 import numpy as np
 import matplotlib.pyplot as plt
@@ -188,8 +199,8 @@ def detect_lines(
     exclusion_mask = np.zeros_like(image)
     if lines is None:
         return exclusion_mask
-    for line in lines:
-        x1, y1, x2, y2 = line[0]
+    # OpenCV 4 returns the lines as (N, 1, 4), OpenCV 5 as (N, 4)
+    for x1, y1, x2, y2 in lines.reshape(-1, 4):
         # Check if any of the lines is in a chemical structure depiction
         points = find_equidistant_points(x1, y1, x2, y2, num_points=7)
         points_in_structure = False

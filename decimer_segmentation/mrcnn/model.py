@@ -70,6 +70,45 @@ class BatchNorm(KL.BatchNormalization):
         return super().call(inputs, training=training)
 
 
+class TimeDistributed(KL.Layer):
+    """Apply a layer to every ROI at once.
+
+    (batch, rois, ...) is reshaped to (batch * rois, ...), the wrapped layer runs once, and the
+    result is reshaped back to (batch, rois, ...). This is what Keras 2's TimeDistributed does.
+    Keras 3's TimeDistributed instead runs a Python loop over the ROI axis when its size is
+    static (500 ROIs in the classifier head), which makes the graph so large that the first
+    call took about 70 s on CPU. The layer names, and so the weights, stay the same.
+    """
+
+    def __init__(self, layer, **kwargs):
+        super().__init__(**kwargs)
+        self.layer = layer
+
+    def get_config(self):
+        config = super().get_config()
+        config["layer"] = KL.serialize(self.layer)
+        return config
+
+    @classmethod
+    def from_config(cls, config, custom_objects=None):
+        config = dict(config)
+        objects = {"BatchNorm": BatchNorm, **(custom_objects or {})}
+        layer = KL.deserialize(config.pop("layer"), custom_objects=objects)
+        return cls(layer, **config)
+
+    def call(self, inputs, training=None):
+        x = tf.reshape(inputs, [-1] + _dimensions(inputs)[2:])
+        y = self.layer(x, training=training)
+        outer = _dimensions(inputs)[:2]
+        return tf.reshape(y, outer + _dimensions(y)[1:])
+
+
+def _dimensions(tensor):
+    """The shape of `tensor`: the static size where it is known, else the size at run time."""
+    dynamic = tf.shape(tensor)
+    return [size if size is not None else dynamic[i] for i, size in enumerate(tensor.shape)]
+
+
 def compute_backbone_shapes(config, image_shape: Tuple[int, ...]) -> np.ndarray:
     """Compute feature map shapes for each backbone stage."""
     if callable(config.BACKBONE):
@@ -601,29 +640,29 @@ def fpn_classifier_graph(
         [rois, image_meta] + feature_maps
     )
 
-    x = KL.TimeDistributed(
+    x = TimeDistributed(
         KL.Conv2D(fc_layers_size, (pool_size, pool_size), padding="valid"),
         name="mrcnn_class_conv1",
     )(x)
-    x = KL.TimeDistributed(BatchNorm(), name="mrcnn_class_bn1")(x, training=train_bn)
+    x = TimeDistributed(BatchNorm(), name="mrcnn_class_bn1")(x, training=train_bn)
     x = KL.Activation("relu")(x)
 
-    x = KL.TimeDistributed(KL.Conv2D(fc_layers_size, (1, 1)), name="mrcnn_class_conv2")(
+    x = TimeDistributed(KL.Conv2D(fc_layers_size, (1, 1)), name="mrcnn_class_conv2")(
         x
     )
-    x = KL.TimeDistributed(BatchNorm(), name="mrcnn_class_bn2")(x, training=train_bn)
+    x = TimeDistributed(BatchNorm(), name="mrcnn_class_bn2")(x, training=train_bn)
     x = KL.Activation("relu")(x)
 
     shared = KL.Lambda(lambda x: K.squeeze(K.squeeze(x, 3), 2), name="pool_squeeze")(x)
 
-    mrcnn_class_logits = KL.TimeDistributed(
+    mrcnn_class_logits = TimeDistributed(
         KL.Dense(num_classes), name="mrcnn_class_logits"
     )(shared)
-    mrcnn_probs = KL.TimeDistributed(KL.Activation("softmax"), name="mrcnn_class")(
+    mrcnn_probs = TimeDistributed(KL.Activation("softmax"), name="mrcnn_class")(
         mrcnn_class_logits
     )
 
-    x = KL.TimeDistributed(
+    x = TimeDistributed(
         KL.Dense(num_classes * 4, activation="linear"), name="mrcnn_bbox_fc"
     )(shared)
 
@@ -645,19 +684,19 @@ def build_fpn_mask_graph(
     )
 
     for i in range(4):
-        x = KL.TimeDistributed(
+        x = TimeDistributed(
             KL.Conv2D(256, (3, 3), padding="same"), name=f"mrcnn_mask_conv{i+1}"
         )(x)
-        x = KL.TimeDistributed(BatchNorm(), name=f"mrcnn_mask_bn{i+1}")(
+        x = TimeDistributed(BatchNorm(), name=f"mrcnn_mask_bn{i+1}")(
             x, training=train_bn
         )
         x = KL.Activation("relu")(x)
 
-    x = KL.TimeDistributed(
+    x = TimeDistributed(
         KL.Conv2DTranspose(256, (2, 2), strides=2, activation="relu"),
         name="mrcnn_mask_deconv",
     )(x)
-    x = KL.TimeDistributed(
+    x = TimeDistributed(
         KL.Conv2D(num_classes, (1, 1), strides=1, activation="sigmoid"),
         name="mrcnn_mask",
     )(x)
@@ -666,6 +705,7 @@ def build_fpn_mask_graph(
 
 # =============================================================================
 # Loss Functions (kept for training compatibility)
+# Training graph: Keras 2 only; MaskRCNN has no train()
 # =============================================================================
 
 
@@ -1112,33 +1152,57 @@ class MaskRCNN:
     def load_weights(
         self, filepath: str, by_name: bool = False, exclude: Optional[List[str]] = None
     ) -> None:
-        """Load model weights."""
-        import h5py
-        from tensorflow.python.keras.saving import hdf5_format
+        """Load model weights from a legacy Keras HDF5 file (Keras 2 and Keras 3).
 
-        if exclude:
-            by_name = True
+        The file name must end in .h5 or .hdf5 (Keras 3 picks the loader by the name, and reads
+        "*.weights.h5" as its own newer format).
 
-        with h5py.File(filepath, mode="r") as f:
-            if "layer_names" not in f.attrs and "model_weights" in f:
-                f = f["model_weights"]
-
-            keras_model = self.keras_model
-            layers = (
-                keras_model.inner_model.layers
-                if hasattr(keras_model, "inner_model")
-                else keras_model.layers
-            )
-
-            if exclude:
-                layers = [layer for layer in layers if layer.name not in exclude]
-
-            if by_name:
-                hdf5_format.load_weights_from_hdf5_group_by_name(f, layers)
-            else:
-                hdf5_format.load_weights_from_hdf5_group(f, layers)
+        With `exclude`, the named layers keep the weights they have now. Layers whose shapes
+        differ from the file (another class count, for example) are skipped.
+        """
+        if not exclude:
+            self.keras_model.load_weights(filepath, by_name=by_name)
+        else:
+            # skip_mismatch below is for the excluded layers only: as in 1.6.0, a layer that is
+            # not excluded and does not fit the file is an error, not a silent partial load.
+            self._check_shapes_match_file(filepath, exclude)
+            # names that are not layers of this model are ignored, as before
+            kept = {
+                layer.name: layer.get_weights()
+                for layer in self.keras_model.layers
+                if layer.name in exclude
+            }
+            self.keras_model.load_weights(filepath, by_name=True, skip_mismatch=True)
+            for name, weights in kept.items():
+                self.keras_model.get_layer(name).set_weights(weights)
 
         self.set_log_dir(filepath)
+
+    def _check_shapes_match_file(self, filepath: str, exclude: List[str]) -> None:
+        """Raise ValueError if a layer outside `exclude` has other weight shapes than the file."""
+        import h5py
+
+        def names(values):
+            return [v.decode() if isinstance(v, bytes) else v for v in values]
+
+        with h5py.File(filepath, "r") as handle:
+            group = handle
+            if "layer_names" not in handle.attrs and "model_weights" in handle:
+                group = handle["model_weights"]
+            stored_layers = set(names(group.attrs["layer_names"]))
+            for layer in self.keras_model.layers:
+                if layer.name in exclude or layer.name not in stored_layers or not layer.weights:
+                    continue
+                stored = group[layer.name]
+                file_shapes = sorted(
+                    tuple(stored[name].shape) for name in names(stored.attrs["weight_names"])
+                )
+                model_shapes = sorted(tuple(weight.shape) for weight in layer.weights)
+                if file_shapes != model_shapes:
+                    raise ValueError(
+                        f"Layer {layer.name!r} has weight shapes {model_shapes}, but the file "
+                        f"{filepath} has {file_shapes}. Add it to `exclude` to skip it."
+                    )
 
     def set_log_dir(self, model_path: Optional[str] = None) -> None:
         """Set log directory."""
@@ -1219,10 +1283,14 @@ class MaskRCNN:
 
         return np.stack(molded_images), np.stack(image_metas), np.stack(windows)
 
-    def unmold_detections(
-        self, detections, mrcnn_mask, original_image_shape, image_shape, window
-    ):
-        """Convert detections to final format."""
+    @staticmethod
+    def _unmold_boxes(detections, mrcnn_mask, original_image_shape, image_shape, window):
+        """Detections in original image coordinates, each mask the size of its box.
+
+        Returns (boxes, class_ids, scores, box_masks): box_masks[i] is a bool array of shape
+        (y2 - y1, x2 - x1) for boxes[i] = (y1, x1, y2, x2), made as utils.unmold_mask makes the
+        full-page mask, without the zero padding around the box.
+        """
         zero_ix = np.where(detections[:, 4] == 0)[0]
         N = zero_ix[0] if zero_ix.shape[0] > 0 else detections.shape[0]
 
@@ -1249,20 +1317,21 @@ class MaskRCNN:
             class_ids = np.delete(class_ids, exclude_ix, axis=0)
             scores = np.delete(scores, exclude_ix, axis=0)
             masks = np.delete(masks, exclude_ix, axis=0)
-            N = class_ids.shape[0]
 
-        full_masks = []
-        for i in range(N):
-            full_mask = utils.unmold_mask(masks[i], boxes[i], original_image_shape)
-            full_masks.append(full_mask)
+        box_masks = [
+            utils.resize(mask, (y2 - y1, x2 - x1)) >= 0.5
+            for mask, (y1, x1, y2, x2) in zip(masks, boxes)
+        ]
+        return boxes, class_ids, scores, box_masks
 
-        full_masks = (
-            np.stack(full_masks, axis=-1)
-            if full_masks
-            else np.empty(original_image_shape[:2] + (0,))
+    def unmold_detections(
+        self, detections, mrcnn_mask, original_image_shape, image_shape, window
+    ):
+        """Convert detections to final format: full-page masks of shape (H, W, N)."""
+        boxes, class_ids, scores, box_masks = self._unmold_boxes(
+            detections, mrcnn_mask, original_image_shape, image_shape, window
         )
-
-        return boxes, class_ids, scores, full_masks
+        return boxes, class_ids, scores, _full_masks(boxes, box_masks, original_image_shape)
 
     def detect(
         self, images: List[np.ndarray], verbose: int = 0
@@ -1277,27 +1346,7 @@ class MaskRCNN:
         1.79 to 2.49 GB, linearly). predict_on_batch() stays flat (1.77 to 1.73 GB over 200
         calls), is about 30 % faster, and returns the same detections.
         """
-        assert self.mode == "inference", "Model must be in inference mode"
-        assert len(images) == self.config.BATCH_SIZE
-
-        molded_images, image_metas, windows = self.mold_inputs(images)
-
-        image_shape = molded_images[0].shape
-        anchors = self.get_anchors(image_shape)
-        anchors = np.broadcast_to(anchors, (self.config.BATCH_SIZE,) + anchors.shape)
-
-        # float32 numpy arrays in, as the tf.constant(..., dtype=tf.float32) inputs were before
-        inputs = [
-            np.asarray(molded_images, dtype=np.float32),
-            np.asarray(image_metas, dtype=np.float32),
-            np.asarray(anchors, dtype=np.float32),
-        ]
-
-        # numpy arrays out, in the order of the model definition
-        outputs = self.keras_model.predict_on_batch(inputs)
-
-        detections = outputs[0]
-        mrcnn_mask = outputs[3]
+        detections, mrcnn_mask, molded_images, windows = self._forward(images)
 
         results = []
         for i, image in enumerate(images):
@@ -1323,3 +1372,54 @@ class MaskRCNN:
             )
 
         return results
+
+    def detect_boxes(self, images: List[np.ndarray]) -> List[Dict[str, Any]]:
+        """Run detection like detect(), with box-sized masks.
+
+        Each result has "rois", "class_ids", "scores" and "box_masks": a list with one bool array
+        per detection, the size of its box. Written into a zero page at their boxes, they are the
+        "masks" detect() returns. The package uses this to avoid full-page arrays.
+        """
+        detections, mrcnn_mask, molded_images, windows = self._forward(images)
+        results = []
+        for i, image in enumerate(images):
+            rois, class_ids, scores, box_masks = self._unmold_boxes(
+                detections[i], mrcnn_mask[i], image.shape, molded_images[i].shape, windows[i]
+            )
+            results.append(
+                {"rois": rois, "class_ids": class_ids, "scores": scores, "box_masks": box_masks}
+            )
+        return results
+
+    def _forward(self, images: List[np.ndarray]):
+        """The forward pass: (detections, mrcnn_mask, molded_images, windows), numpy arrays."""
+        assert self.mode == "inference", "Model must be in inference mode"
+        assert len(images) == self.config.BATCH_SIZE
+
+        molded_images, image_metas, windows = self.mold_inputs(images)
+
+        image_shape = molded_images[0].shape
+        anchors = self.get_anchors(image_shape)
+        anchors = np.broadcast_to(anchors, (self.config.BATCH_SIZE,) + anchors.shape)
+
+        # float32 numpy arrays in, as the tf.constant(..., dtype=tf.float32) inputs were before
+        inputs = [
+            np.asarray(molded_images, dtype=np.float32),
+            np.asarray(image_metas, dtype=np.float32),
+            np.asarray(anchors, dtype=np.float32),
+        ]
+
+        # numpy arrays out, in the order of the model definition
+        outputs = self.keras_model.predict_on_batch(inputs)
+
+        return outputs[0], outputs[3], molded_images, windows
+
+
+def _full_masks(boxes, box_masks, image_shape) -> np.ndarray:
+    """Full-page masks (H, W, N), bool, from box-sized masks; (H, W, 0) float64 if there are none."""
+    if len(box_masks) == 0:
+        return np.empty(tuple(image_shape[:2]) + (0,))
+    full = np.zeros(tuple(image_shape[:2]) + (len(box_masks),), dtype=bool)
+    for i, ((y1, x1, y2, x2), mask) in enumerate(zip(boxes, box_masks)):
+        full[y1:y2, x1:x2, i] = mask
+    return full

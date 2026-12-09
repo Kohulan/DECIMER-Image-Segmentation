@@ -508,6 +508,7 @@ class TestVisualization:
 class TestIntegration:
     """Integration tests for the full pipeline."""
 
+    @pytest.mark.requires_model
     def test_segment_synthetic_image(self):
         """Test segmentation on synthetic image with known structures."""
         from decimer_segmentation import segment_chemical_structures
@@ -519,15 +520,11 @@ class TestIntegration:
         cv2.rectangle(image, (50, 50), (150, 150), (0, 0, 0), -1)
         cv2.rectangle(image, (300, 300), (400, 400), (0, 0, 0), -1)
 
-        # Note: This will fail without the model, but tests the code path
-        try:
-            segments = segment_chemical_structures(image, expand=False)
-            # If model loads, we get results
-            assert isinstance(segments, list)
-        except Exception as e:
-            # Expected if model not available
-            assert "model" in str(e).lower() or "weight" in str(e).lower()
+        segments = segment_chemical_structures(image, expand=False)
+        assert isinstance(segments, list)
+        assert all(isinstance(segment, np.ndarray) for segment in segments)
 
+    @pytest.mark.requires_model
     def test_full_pipeline_empty_image(self):
         """Test full pipeline with empty/white image."""
         from decimer_segmentation import segment_chemical_structures
@@ -535,13 +532,7 @@ class TestIntegration:
         # All white image - no structures
         image = np.ones((200, 200, 3), dtype=np.uint8) * 255
 
-        try:
-            segments = segment_chemical_structures(image, expand=False)
-            # Should return empty list for blank image
-            assert isinstance(segments, list)
-        except Exception:
-            # Expected if model not available
-            pass
+        assert segment_chemical_structures(image, expand=False) == []
 
     def test_segment_from_file_with_return_bboxes(self, mock_model_detection):
         """
@@ -625,7 +616,7 @@ class TestPerformance:
     def test_mask_expansion_performance(self):
         """Benchmark mask expansion speed."""
         import time
-        from decimer_segmentation.mask_expansion import complete_structure_mask
+        from decimer_segmentation.optimized_complete_structure import complete_structure_mask
 
         # Create realistic test data
         image = np.random.randint(200, 255, (1000, 1000, 3), dtype=np.uint8)

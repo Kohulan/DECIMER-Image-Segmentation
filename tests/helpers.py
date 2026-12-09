@@ -94,3 +94,46 @@ def create_test_pdf(num_pages: int = 1) -> str:
         pdf_path = f.name
     make_pdf(Path(pdf_path), num_pages)
     return pdf_path
+
+
+def boxes_from_detect(results):
+    """detect_boxes() results made from detect() results: each full-page mask cut to its roi."""
+    import numpy as np
+
+    boxed = []
+    for result in results:
+        rois = np.asarray(result["rois"]).reshape(-1, 4)
+        masks = result["masks"]
+        boxed.append(
+            {
+                "rois": rois,
+                "class_ids": np.asarray(result.get("class_ids", np.ones(len(rois), np.int32))),
+                "scores": np.asarray(result["scores"]),
+                "box_masks": [
+                    masks[y1:y2, x1:x2, index].astype(bool)
+                    for index, (y1, x1, y2, x2) in enumerate(rois)
+                ],
+            }
+        )
+    return boxed
+
+
+def one_box_result():
+    """A detect_boxes() result: one 10 x 10 structure in the top left corner of the page."""
+    import numpy as np
+
+    return {"rois": np.array([[0, 0, 10, 10]], np.int32), "class_ids": np.ones(1, np.int32),
+            "scores": np.ones(1), "box_masks": [np.ones((10, 10), bool)]}
+
+
+def assert_same_segments(actual, expected):
+    """(segments, bboxes) equal: segment bytes, dtypes and shapes, box values and element types."""
+    import numpy as np
+
+    (segments, bboxes), (want_segments, want_bboxes) = actual, expected
+    assert len(segments) == len(want_segments)
+    for segment, want in zip(segments, want_segments):
+        assert segment.dtype == want.dtype and segment.shape == want.shape
+        assert np.array_equal(segment, want)
+    assert [tuple(box) for box in bboxes] == [tuple(box) for box in want_bboxes]
+    assert [tuple(map(type, box)) for box in bboxes] == [tuple(map(type, box)) for box in want_bboxes]
