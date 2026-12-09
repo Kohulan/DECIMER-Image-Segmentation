@@ -136,7 +136,12 @@ def _load_model_internal() -> modellib.MaskRCNN:
 
 
 def _build_model(config) -> modellib.MaskRCNN:
-    """Build an inference model for `config` and load the trained weights (downloaded if missing)."""
+    """Build an inference model for `config` and load the trained weights (downloaded if missing).
+
+    The model keeps a copy of `config`. A model's settings are part of its graph, so a later
+    change to model.config cannot reach that model; with a copy it cannot reach the package's
+    settings, and so a model built later (a batch model), either.
+    """
 
     # PERFORMANCE: Enable graph optimizations
     try:
@@ -163,7 +168,7 @@ def _build_model(config) -> modellib.MaskRCNN:
         download_trained_weights(MODEL_DOWNLOAD_URL, str(model_path))
         logger.info("Successfully downloaded the segmentation model weights!")
 
-    model = modellib.MaskRCNN(mode="inference", model_dir=".", config=config)
+    model = modellib.MaskRCNN(mode="inference", model_dir=".", config=copy.copy(config))
     model.load_weights(os.path.join(model_path, MODEL_FILENAME), by_name=True)
 
     return model
@@ -947,18 +952,23 @@ def get_square_image(image: np.ndarray, target_size: int = 299) -> np.ndarray:
 
 
 def set_inference_config(
-    post_nms_rois: int = 500,
-    detection_max_instances: int = 50,
-    detection_min_confidence: float = 0.7,
+    post_nms_rois: Optional[int] = None,
+    detection_max_instances: Optional[int] = None,
+    detection_min_confidence: Optional[float] = None,
 ) -> None:
     """
     Configure inference parameters for speed/accuracy tradeoff.
-    Must be called BEFORE first model load.
+    Must be called BEFORE first model load (call reset_model() first if a model is loaded).
+
+    A setting that is not given keeps its current value.
 
     Args:
-        post_nms_rois: ROIs after NMS (default: 500, original: 1000)
-        detection_max_instances: Max detections (default: 50, original: 100)
-        detection_min_confidence: Min confidence (default: 0.7)
+        post_nms_rois: ROIs after NMS (default: 500, original: 1000). It also sets the pre-NMS
+            limit to six times this number (default: 6000).
+        detection_max_instances: Max detections per page (default: 100)
+        detection_min_confidence: Min confidence (default: 0.75). The model has two classes
+            (background and chemical structure) and keeps a box only if structure is the more
+            likely one, so every score is at least 0.5: a value below 0.5 changes nothing.
     """
     if _model is not None or _batch_models:
         logger.warning(
@@ -966,10 +976,13 @@ def set_inference_config(
         )
         return
 
-    _inference_config.POST_NMS_ROIS_INFERENCE = post_nms_rois
-    _inference_config.DETECTION_MAX_INSTANCES = detection_max_instances
-    _inference_config.DETECTION_MIN_CONFIDENCE = detection_min_confidence
-    _inference_config.PRE_NMS_LIMIT = post_nms_rois * 6
+    if post_nms_rois is not None:
+        _inference_config.POST_NMS_ROIS_INFERENCE = post_nms_rois
+        _inference_config.PRE_NMS_LIMIT = post_nms_rois * 6
+    if detection_max_instances is not None:
+        _inference_config.DETECTION_MAX_INSTANCES = detection_max_instances
+    if detection_min_confidence is not None:
+        _inference_config.DETECTION_MIN_CONFIDENCE = detection_min_confidence
 
 
 def reset_model() -> None:
@@ -1018,7 +1031,10 @@ def main():
     args = parser.parse_args()
 
     if args.fast:
-        set_inference_config(post_nms_rois=300, detection_max_instances=30)
+        # 0.7 is what --fast has always used (it was set_inference_config()'s default).
+        set_inference_config(
+            post_nms_rois=300, detection_max_instances=30, detection_min_confidence=0.7
+        )
 
     output_dir = args.output or f"{args.input}_output"
     segment_dir = os.path.join(output_dir, "segments")

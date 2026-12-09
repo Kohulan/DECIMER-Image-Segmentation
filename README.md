@@ -251,6 +251,10 @@ numpy arrays need neither reader.
 - Faster, with the same results: masks are kept at the size of their structure instead of the whole page, PDF pages are
   read one at a time, and for files the stages overlap. Long files can be batched on TensorFlow 2.16 and newer (see
   [Speed](#-speed)). `segment_chemical_structures_from_file` has a new keyword argument, `batch_size`.
+- `set_inference_config()` changes only the settings you give it. Before, a setting you left out went to the function's
+  own default (50 detections, confidence 0.7 and a pre-NMS limit of 3000), not to the package default (100, 0.75 and
+  6000): `set_inference_config(detection_min_confidence=0.5)` also cut dense pages to 50 structures. `--fast` keeps its
+  settings. A confidence below 0.5 changes nothing: every box the model keeps scores at least 0.5.
 
 **Changed in 1.6.0:**
 
