@@ -465,7 +465,7 @@ We welcome contributions! Please feel free to submit a pull request.
 **[Star this repo](https://github.com/Kohulan/DECIMER-Image-Segmentation)**
 
 <p align="center">
-  <sub>Made with ❤️ and ☕ for the global chemistry community<br>
-  © 2025 Kohulan @ Steinbeck Lab, Friedrich Schiller University Jena<br>
+  <sub>Made with <img src="assets/readme/coffee.svg" width="20" height="20" alt="coffee"> by <a href="https://www.kohulanr.com">Kohulan.R</a><br>
+  © 2021–2026 Kohulan @ Steinbeck Lab, Friedrich Schiller University Jena<br>
   Advancing Open Science in Chemistry · Digitizing Chemical Knowledge · Powered by Deep Learning</sub>
 </p>
