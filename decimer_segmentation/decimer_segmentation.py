@@ -138,9 +138,10 @@ def _load_model_internal() -> modellib.MaskRCNN:
 def _build_model(config) -> modellib.MaskRCNN:
     """Build an inference model for `config` and load the trained weights (downloaded if missing).
 
-    The model keeps a copy of `config`. A model's settings are part of its graph, so a later
-    change to model.config cannot reach that model; with a copy it cannot reach the package's
-    settings, and so a model built later (a batch model), either.
+    The model gets its own copy of `config` (see _own_copy), so a change to model.config reaches
+    neither the package's settings nor a model built later. Change settings with
+    set_inference_config() and reset_model(): the detection and NMS settings are fixed in the
+    model's graph when it is built, so a change on model.config does not reach them.
     """
 
     # PERFORMANCE: Enable graph optimizations
@@ -168,10 +169,19 @@ def _build_model(config) -> modellib.MaskRCNN:
         download_trained_weights(MODEL_DOWNLOAD_URL, str(model_path))
         logger.info("Successfully downloaded the segmentation model weights!")
 
-    model = modellib.MaskRCNN(mode="inference", model_dir=".", config=copy.copy(config))
+    model = modellib.MaskRCNN(mode="inference", model_dir=".", config=_own_copy(config))
     model.load_weights(os.path.join(model_path, MODEL_FILENAME), by_name=True)
 
     return model
+
+
+def _own_copy(config):
+    """A copy of `config` that shares no setting with it: every setting (Config.to_dict(), with
+    the arrays and lists Config keeps on the class) is copied, so a change in place stays there."""
+    clone = copy.copy(config)
+    for name, value in config.to_dict().items():
+        setattr(clone, name, copy.deepcopy(value))
+    return clone
 
 
 def _keras_major() -> int:
@@ -964,29 +974,37 @@ def set_inference_config(
 
     Args:
         post_nms_rois: ROIs after NMS (default: 500, original: 1000). It also sets the pre-NMS
-            limit to six times this number (default: 6000).
+            limit to six times this number (the default limit is 6000, so passing 500 gives a
+            limit of 3000).
         detection_max_instances: Max detections per page (default: 100)
         detection_min_confidence: Min confidence (default: 0.75). The model has two classes
             (background and chemical structure) and keeps a box only if structure is the more
             likely one, so every score is at least 0.5: a value below 0.5 changes nothing.
     """
-    if _model is not None or _batch_models:
-        logger.warning(
-            "Config changes won't take effect - model already loaded. Call reset_model() first."
-        )
-        return
+    # Under _model_lock, which a loading model holds: no model copies half-changed settings.
+    with _model_lock:
+        if _model is not None or _batch_models:
+            logger.warning(
+                "Config changes won't take effect - model already loaded. "
+                "Call reset_model() first."
+            )
+            return
 
-    if post_nms_rois is not None:
-        _inference_config.POST_NMS_ROIS_INFERENCE = post_nms_rois
-        _inference_config.PRE_NMS_LIMIT = post_nms_rois * 6
-    if detection_max_instances is not None:
-        _inference_config.DETECTION_MAX_INSTANCES = detection_max_instances
-    if detection_min_confidence is not None:
-        _inference_config.DETECTION_MIN_CONFIDENCE = detection_min_confidence
+        if post_nms_rois is not None:
+            _inference_config.POST_NMS_ROIS_INFERENCE = post_nms_rois
+            _inference_config.PRE_NMS_LIMIT = post_nms_rois * 6
+        if detection_max_instances is not None:
+            _inference_config.DETECTION_MAX_INSTANCES = detection_max_instances
+        if detection_min_confidence is not None:
+            _inference_config.DETECTION_MIN_CONFIDENCE = detection_min_confidence
 
 
 def reset_model() -> None:
-    """Reset model to allow reconfiguration."""
+    """Reset model to allow reconfiguration.
+
+    The loaded models are dropped; the next call loads them with the current settings. The
+    settings themselves stay as set_inference_config() left them (no defaults are restored).
+    """
     global _model, _model_warmed_up
 
     with _model_lock:

@@ -237,7 +237,7 @@ On the command line: `python3 segment_structures_in_document.py document.pdf --p
 installed, `pdf_backend="pymupdf"` raises an `ImportError` that tells you how to install it. Images (PNG, JPEG, ...) and
 numpy arrays need neither reader.
 
-**Changed in 1.7.0 (upgrading needs no code change):**
+**Changed in 1.7.0 (upgrading needs no code change, unless you call `set_inference_config()`: see below):**
 
 - TensorFlow 2.12 to 2.22 are supported, with Keras 2 and with Keras 3, and so are NumPy 2, OpenCV 5 and Python 3.12 to
   3.14. The functions, their arguments and their results are the same as in 1.6.0: on TensorFlow 2.12 to 2.15 the
@@ -253,8 +253,9 @@ numpy arrays need neither reader.
   [Speed](#-speed)). `segment_chemical_structures_from_file` has a new keyword argument, `batch_size`.
 - `set_inference_config()` changes only the settings you give it. Before, a setting you left out went to the function's
   own default (50 detections, confidence 0.7 and a pre-NMS limit of 3000), not to the package default (100, 0.75 and
-  6000): `set_inference_config(detection_min_confidence=0.5)` also cut dense pages to 50 structures. `--fast` keeps its
-  settings. A confidence below 0.5 changes nothing: every box the model keeps scores at least 0.5.
+  6000): `set_inference_config(detection_min_confidence=0.5)` also cut dense pages to 50 structures. If your code relied
+  on the old values, pass them: `set_inference_config(500, 50, 0.7)` gives the old 500 / 50 / 0.7 and a pre-NMS limit of
+  3000. `--fast` keeps its settings.
 
 **Changed in 1.6.0:**
 

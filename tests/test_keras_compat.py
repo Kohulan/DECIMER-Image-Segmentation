@@ -185,25 +185,16 @@ def test_load_weights_exclude_keeps_those_layers(tmp_path):
 
 @pytest.mark.requires_model
 @pytest.mark.slow
-def test_reconfigured_model_is_rebuilt_and_predicts():
-    """What the CLI's --fast does: another ROI count (300) before the model is built."""
-    config = ds._inference_config
-    names = [
-        "POST_NMS_ROIS_INFERENCE", "DETECTION_MAX_INSTANCES",
-        "DETECTION_MIN_CONFIDENCE", "PRE_NMS_LIMIT",
-    ]
-    saved = {name: getattr(config, name) for name in names}
-    try:
-        ds.reset_model()
-        ds.set_inference_config(post_nms_rois=300, detection_max_instances=30)
-        _, boxes = ds.segment_chemical_structures(
-            golden_pages()["test_page_p001"], expand=False, return_bboxes=True
-        )
-        assert 1 <= len(boxes) <= 30
-    finally:
-        for name, value in saved.items():
-            setattr(config, name, value)
-        ds.reset_model()
+def test_reconfigured_model_is_rebuilt_and_predicts(inference_settings):
+    """What the CLI's --fast does: other settings (300 ROIs, 30 detections, confidence 0.7)
+    before the model is built."""
+    ds.set_inference_config(
+        post_nms_rois=300, detection_max_instances=30, detection_min_confidence=0.7
+    )
+    _, boxes = ds.segment_chemical_structures(
+        golden_pages()["test_page_p001"], expand=False, return_bboxes=True
+    )
+    assert 1 <= len(boxes) <= 30
 
 
 # A stuck child prints the stack of every thread and exits after 9 minutes, so the test fails with

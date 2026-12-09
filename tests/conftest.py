@@ -93,6 +93,24 @@ def temp_image_file(sample_image):
 
 
 @pytest.fixture
+def inference_settings():
+    """The package's inference settings (decimer_segmentation._inference_config), put back after
+    the test; no model is kept before or after it."""
+    from decimer_segmentation import decimer_segmentation as ds
+
+    names = (
+        "POST_NMS_ROIS_INFERENCE", "DETECTION_MAX_INSTANCES",
+        "DETECTION_MIN_CONFIDENCE", "PRE_NMS_LIMIT",
+    )
+    ds.reset_model()
+    saved = {name: getattr(ds._inference_config, name) for name in names}
+    yield ds._inference_config
+    for name, value in saved.items():
+        setattr(ds._inference_config, name, value)
+    ds.reset_model()
+
+
+@pytest.fixture
 def mock_model_detection(monkeypatch):
     """
     Mock the model detection to return fake results without running the actual model.
