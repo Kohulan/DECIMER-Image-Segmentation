@@ -77,7 +77,10 @@ def test_time_distributed_matches_keras(batch, name):
     keras = np.asarray(KL.TimeDistributed(inner)(inputs, training=False))
 
     assert ours.shape == keras.shape
-    np.testing.assert_allclose(ours, keras, rtol=0, atol=1e-6)
+    # float32 values up to about 15: the two layers give the convolution different batch sizes,
+    # so the CPU library may pick other kernels and round the last few bits differently (seen on
+    # CI: 1.4e-6 at 4.2, about 3 float32 steps). A relative tolerance of 1e-6 is about 8 steps.
+    np.testing.assert_allclose(ours, keras, rtol=1e-6, atol=1e-6)
 
 
 def test_time_distributed_keeps_static_roi_count():
