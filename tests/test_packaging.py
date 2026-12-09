@@ -1,6 +1,7 @@
 """What setup.py and requirements.txt declare: the supported TensorFlow range and nothing unused."""
 
 import platform
+import re
 import runpy
 
 import pytest
@@ -130,3 +131,15 @@ def test_ci_covers_every_claimed_python(monkeypatch):
 
     assert claimed == {"3.10", "3.11", "3.12", "3.13", "3.14"}
     assert claimed <= tested, claimed - tested
+
+
+def test_readme_pictures_resolve_on_pypi(monkeypatch):
+    """PyPI cannot open paths inside the repository: every picture of the README must be a full URL,
+    and every one that points into this repository must name a file that exists."""
+    description = run_setup(monkeypatch)["long_description"]
+    sources = re.findall(r'src="([^"]+)"', description) + re.findall(r"!\[[^\]]*\]\(([^)\s]+)", description)
+    own = "https://raw.githubusercontent.com/Kohulan/DECIMER-Image-Segmentation/master/"
+
+    assert sources
+    assert [s for s in sources if not s.startswith("https://")] == []
+    assert [s for s in sources if s.startswith(own) and not (REPO_ROOT / s[len(own):]).is_file()] == []

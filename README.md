@@ -1,6 +1,4 @@
-<p align="center">
-  <img src="assets/readme/hero.svg" width="100%" alt="DECIMER Segmentation. A journal page lies on a cutting mat. One chemical structure on the page is marked with a box and a mask; two others are already cut out and lie beside the page.">
-</p>
+<img src="assets/readme/hero.svg" width="100%" alt="DECIMER Segmentation. A journal page lies on a cutting mat. One chemical structure on the page is marked with a box and a mask; two others are already cut out and lie beside the page.">
 
 <p align="center">
   <a href="https://pypi.org/project/decimer-segmentation/"><img src="https://img.shields.io/pypi/v/decimer-segmentation?style=flat-square&label=PyPI&color=1C5845" alt="PyPI version"></a>
@@ -37,16 +35,13 @@ which turns each one into a SMILES string.
 
 ## What's new in 1.7.0
 
-- **Runs on current TensorFlow.** TensorFlow 2.12 to 2.22, with Keras 2 and with Keras 3, and NumPy 2, OpenCV 5 and
-  Python 3.12 to 3.14. The functions are the same as in 1.6.0, and so are the results: on TensorFlow 2.12 to 2.15 the
-  predictions are identical, and on newer TensorFlow the same boxes and cut-outs were found on the reference pages.
-- **Faster, with the same results.** On the same machine, 39 mostly dense patent pages run 2.0× faster than with
-  1.6.0, and a patent page with 65 structures runs 7.5× faster with 47 % less peak memory.
-  See [Speed](#speed).
-- **`set_inference_config()` changes only the settings you give it** (issue
-  [#131](https://github.com/Kohulan/DECIMER-Image-Segmentation/issues/131)). See [Settings](#settings).
-- **A lighter install and import.** `import decimer_segmentation` no longer imports matplotlib and scikit-image, and `numba`,
-  `IPython` and `requests` are no longer installed with the package.
+- **Runs on current TensorFlow:** TensorFlow 2.12 to 2.22 (Keras 2 and Keras 3), NumPy 2, OpenCV 5 and Python 3.12
+  to 3.14, with the same results ([Upgrade notes](#upgrade-notes)).
+- **Faster, with the same results:** 2.0× on dense patent pages, 7.5× on a page with 65 structures, with 47 % less
+  peak memory ([Speed](#speed)).
+- **`set_inference_config()` changes only the settings you give it**
+  ([#131](https://github.com/Kohulan/DECIMER-Image-Segmentation/issues/131), [Settings](#settings)).
+- **A lighter install and import:** no matplotlib or scikit-image at import, and no `numba`, `IPython` or `requests`.
 
 Upgrading needs no code change, unless you call `set_inference_config()` or your own code needs `numba`, `IPython` or
 `requests`. Every change is listed in [Upgrade notes](#upgrade-notes).
@@ -155,9 +150,7 @@ Each segment is a numpy array (an image) that holds one structure. For more exam
 
 ## How it works
 
-<p align="center">
-  <img src="assets/readme/pipeline.svg" width="100%" alt="How DECIMER Segmentation works, in four steps: 1, read the page; 2, Mask R-CNN gives every structure a box and a mask; 3, the mask grows until it covers the whole drawing; 4, each structure is cut out, with its box and page number.">
-</p>
+<img src="assets/readme/pipeline.svg" width="100%" alt="How DECIMER Segmentation works, in four steps: 1, read the page; 2, Mask R-CNN gives every structure a box and a mask; 3, the mask grows until it covers the whole drawing; 4, each structure is cut out, with its box and page number.">
 
 DECIMER Segmentation works in two stages. In the **detection stage**, a Mask R-CNN model looks at the page and makes a
 mask for each chemical structure that it finds. A mask can miss part of a drawing, so in the **post-processing stage**
@@ -173,7 +166,7 @@ from decimer_segmentation import segment_chemical_structures
 
 page_image = cv2.imread("path/to/scanned_page.png")
 
-segments = segment_chemical_structures(page_image, expand=True)
+segments = segment_chemical_structures(page_image)
 
 for idx, structure in enumerate(segments):
     cv2.imwrite(f"structure_{idx}.png", structure)
@@ -187,19 +180,14 @@ for idx, structure in enumerate(segments):
 
 ### Segment a PDF or an image file
 
+`segment_chemical_structures_from_file` takes a PDF or an image file (PNG, JPEG, ...), as in the
+[Quick start](#quick-start). To find out where each structure was found, ask for the bounding boxes and the page numbers:
+
 ```python
 from decimer_segmentation import segment_chemical_structures_from_file
 
-segments = segment_chemical_structures_from_file("path/to/document.pdf", expand=True)
-segments = segment_chemical_structures_from_file("path/to/page_image.jpg", expand=True)
-```
-
-To find out where each structure was found, ask for the bounding boxes and the page numbers:
-
-```python
 segments, bboxes, page_numbers = segment_chemical_structures_from_file(
     "path/to/document.pdf",
-    expand=True,
     return_bboxes=True,         # (y0, x0, y1, x1) in pixels of the page image
     return_page_numbers=True,   # the page of the PDF, counted from 1
 )
@@ -234,7 +222,7 @@ from decimer_segmentation import segment_chemical_structures_from_file
 def batch_segment(input_dir, output_dir):
     """Segment every PDF in input_dir; save the structures of each file in a folder of its own."""
     for pdf_file in sorted(Path(input_dir).glob("*.pdf")):
-        segments = segment_chemical_structures_from_file(str(pdf_file), expand=True)
+        segments = segment_chemical_structures_from_file(str(pdf_file))
 
         file_output_dir = Path(output_dir) / pdf_file.stem
         file_output_dir.mkdir(parents=True, exist_ok=True)
@@ -247,14 +235,11 @@ def batch_segment(input_dir, output_dir):
 batch_segment("input_pdfs/", "output_structures/")
 ```
 
-The model is loaded once and kept, so the files after the first one start at once. Each segment can go straight to
-[DECIMER Image Transformer](https://github.com/Kohulan/DECIMER-Image_Transformer) for structure recognition.
+The model is loaded once and kept, so the files after the first one start at once.
 
 ## Speed
 
-<p align="center">
-  <img src="assets/readme/speed.svg" width="100%" alt="Speed of 1.6.0 and 1.7.0 on the same machine. 39 pages, mostly dense patent pages: 161 s with 1.6.0, 80 s with 1.7.0 (2.0× faster); A patent page with 65 structures: 20.1 s with 1.6.0, 2.7 s with 1.7.0 (7.5× faster); Peak memory on that page, model included: 2,855 MB with 1.6.0, 1,514 MB with 1.7.0 (47 % less); Two sparse journal pages, time per page: 1.9 s with 1.6.0, 1.7 s with 1.7.0 (about the same).">
-</p>
+<img src="assets/readme/speed.svg" width="100%" alt="Bar charts of the first four rows of the speed table below: 1.6.0 against 1.7.0 on the same machine.">
 
 | Measured on the same machine | 1.6.0 | 1.7.0 | |
 |---|---|---|---|
@@ -346,18 +331,16 @@ numpy arrays need neither reader.
 
 ## The model
 
-The Mask R-CNN model is publicly available:
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.10663579.svg)](https://doi.org/10.5281/zenodo.10663579)
-(version 1.2.0 of the model, the one the package downloads).
+The Mask R-CNN model is publicly available at
+[doi.org/10.5281/zenodo.10663579](https://doi.org/10.5281/zenodo.10663579) (version 1.2.0 of the model, the one the
+package downloads).
 
 - **Architecture:** Mask R-CNN, for instance segmentation of chemical structure depictions
 - **Training data:** diverse chemical literature from multiple publishers
 - **Validation:** manual checks on publications from several publishers and time periods, modern PDFs and scanned
   historical pages, and pages of different image quality and layout
 
-<p align="center">
-  <img src="assets/readme/validation.svg" width="100%" alt="Validation results from the 2021 paper, in percent. Molecules: 99.5 % of segments hold complete structures, 92.8 % of the structure depictions were recognized, 12.6 % of segments hold additional elements. Phytochemistry: 100, 86.3 and 11.5. Journal of Natural Products: 100, 92.7 and 9.5.">
-</p>
+<img src="assets/readme/validation.svg" width="100%" alt="Column chart of the validation table below, from the 2021 paper.">
 
 | Journal | Segments with complete structures | Structure depictions recognized | Segments with additional elements (lower is better) |
 |---|---|---|---|
@@ -406,8 +389,7 @@ The full history is in the [changelog](https://github.com/Kohulan/DECIMER-Image-
 
 1. **Use the Anaconda PowerShell Prompt.** Run all commands in the Anaconda PowerShell Prompt (not the regular Command
    Prompt or PowerShell).
-2. **PDF support.** PDF files are read with pypdfium2, which is installed with the package and needs no extra program on
-   Windows (Poppler is no longer used, and the `poppler_path` argument is ignored).
+2. **PDF support.** No extra program is needed on Windows either (see [Reading PDFs](#reading-pdfs)).
 3. **GPU support.** Make sure that the CUDA Toolkit is installed, the cuDNN libraries are configured and the GPU drivers
    are compatible.
 

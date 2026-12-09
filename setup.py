@@ -6,6 +6,7 @@ import setuptools
 # limit is the newest TensorFlow that the tests have passed on; raise it after they pass on a newer
 # one.
 TENSORFLOW = "tensorflow>=2.12.0,<2.23"
+REPOSITORY = "Kohulan/DECIMER-Image-Segmentation"
 
 with open("README.md", "r") as fh:
     long_description = fh.read()
@@ -13,8 +14,7 @@ with open("README.md", "r") as fh:
 # The README's pictures have paths relative to the repository, which GitHub shows but PyPI cannot
 # find: point them to the files on GitHub.
 long_description = long_description.replace(
-    'src="assets/',
-    'src="https://raw.githubusercontent.com/Kohulan/DECIMER-Image-Segmentation/master/assets/',
+    'src="assets/', f'src="https://raw.githubusercontent.com/{REPOSITORY}/master/assets/'
 )
 
 setuptools.setup(
@@ -27,7 +27,7 @@ setuptools.setup(
     description="DECIMER Segmentation - Extraction of chemical structure depictions from scientific literature",
     long_description=long_description,
     long_description_content_type="text/markdown",
-    url="https://github.com/Kohulan/DECIMER-Image-Segmentation",
+    url=f"https://github.com/{REPOSITORY}",
     packages=setuptools.find_packages(exclude=["tests", "tests.*"]),
     license="MIT",
     install_requires=[
