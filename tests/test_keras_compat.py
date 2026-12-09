@@ -207,7 +207,7 @@ def test_reconfigured_model_is_rebuilt_and_predicts():
 
 
 # A stuck child prints the stack of every thread and exits after 9 minutes, so the test fails with
-# the place where it stopped instead of blocking the run (one CI run hung here for 2 hours).
+# the place where it stopped instead of blocking the run (one CI run hung in this file for 2 hours).
 LEGACY_KERAS_SCRIPT = (
     "import faulthandler\n"
     "faulthandler.dump_traceback_later(540, exit=True)\n"
@@ -216,6 +216,16 @@ LEGACY_KERAS_SCRIPT = (
     "print(json.dumps(predict_boxes(golden_pages()['test_page_p001'])))\n"
 )
 LEGACY_KERAS_TIMEOUT = 600  # seconds; a backstop if the child cannot even print its stacks
+
+
+def child_failure(stderr: str) -> str:
+    """The child's stack dump if it timed out, else the end of its stderr.
+
+    The dump starts at "Timeout (" and lists the most recent call first, so the place where the
+    child stopped is at the start of the dump: the end of stderr alone can miss it.
+    """
+    start = stderr.rfind("Timeout (")
+    return stderr[start:] if start >= 0 else stderr[-4000:]
 
 
 @pytest.mark.requires_model
@@ -236,7 +246,7 @@ def test_legacy_keras_env_predicts_the_same():
         text=True,
         timeout=LEGACY_KERAS_TIMEOUT,
     )
-    assert completed.returncode == 0, completed.stderr[-4000:]
+    assert completed.returncode == 0, child_failure(completed.stderr)
     boxes = json.loads(completed.stdout.strip().splitlines()[-1])
     golden = json.loads(GOLDEN_JSON.read_text())["pages"]["test_page_p001"]
 
