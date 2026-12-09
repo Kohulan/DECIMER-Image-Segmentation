@@ -371,6 +371,10 @@ The validation data and the analysis are in [`Validation/`](https://github.com/K
   6000): `set_inference_config(detection_min_confidence=0.5)` also cut dense pages to 50 structures. If your code relied
   on the old values, pass them: `set_inference_config(500, 50, 0.7)` gives the old 500 / 50 / 0.7 and a pre-NMS limit of
   3000. `--fast` keeps its settings.
+- `import decimer_segmentation` no longer sets `TF_ENABLE_ONEDNN_OPTS=1` (1.6.0 did). TensorFlow turns its oneDNN
+  kernels on only for CPUs where they help, and your own `TF_ENABLE_ONEDNN_OPTS=0` is kept. Forced on, TensorFlow 2.22
+  used oneDNN's slow reference convolutions on CPUs without AVX-512, so the first page took many minutes. Where
+  TensorFlow turns oneDNN on by itself, nothing changes.
 
 **Changed in 1.6.0:**
 
