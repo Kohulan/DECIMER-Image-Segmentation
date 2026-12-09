@@ -25,7 +25,8 @@ import os
 # PERFORMANCE: Set environment variables BEFORE importing TensorFlow
 # =============================================================================
 os.environ["TF_CUDNN_USE_AUTOTUNE"] = "1"
-os.environ["TF_ENABLE_ONEDNN_OPTS"] = "1"
+# TF_ENABLE_ONEDNN_OPTS is left alone: TensorFlow turns oneDNN on only for CPUs where it helps.
+# Forced on, TF 2.22 runs oneDNN's reference convolutions on CPUs without AVX-512 (minutes a page).
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
 
 import collections
