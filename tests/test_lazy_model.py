@@ -108,6 +108,28 @@ print("import-is-passive")
     assert "import-is-passive" in result.stdout
 
 
+@pytest.mark.parametrize("before", [None, "0"], ids=["unset", "turned-off"])
+def test_import_leaves_the_onednn_choice_to_tensorflow(tmp_path, before):
+    """TensorFlow turns its oneDNN kernels on only for CPUs where they help, and the user can turn
+    them off with TF_ENABLE_ONEDNN_OPTS=0. Forcing them on at import put TF 2.22 on oneDNN's
+    reference convolutions on CPUs without AVX-512: minutes for the first page instead of seconds."""
+    env = dict(os.environ, PYTHONPATH=str(REPO_ROOT), TF_CPP_MIN_LOG_LEVEL="3")
+    env.pop("TF_ENABLE_ONEDNN_OPTS", None)
+    if before is not None:
+        env["TF_ENABLE_ONEDNN_OPTS"] = before
+    result = subprocess.run(
+        [sys.executable, "-c", "import os, decimer_segmentation\n"
+         "print('onednn:', os.environ.get('TF_ENABLE_ONEDNN_OPTS'))"],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert f"onednn: {before}" in result.stdout.splitlines()
+
+
 def test_model_is_loaded_by_the_first_segmentation_and_kept(fake_loader):
     image = np.full((200, 200, 3), 255, dtype=np.uint8)
     assert fake_loader.loads == 0
