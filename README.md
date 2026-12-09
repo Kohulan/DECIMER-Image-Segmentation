@@ -19,8 +19,8 @@
   &nbsp;·&nbsp; <a href="#install">Install</a>
   &nbsp;·&nbsp; <a href="#quick-start">Quick start</a>
   &nbsp;·&nbsp; <a href="#python-api">Python API</a>
-  &nbsp;·&nbsp; <a href="#settings">Settings</a>
   &nbsp;·&nbsp; <a href="#speed">Speed</a>
+  &nbsp;·&nbsp; <a href="#settings">Settings</a>
   &nbsp;·&nbsp; <a href="#citation">Cite</a>
 </p>
 
@@ -36,7 +36,8 @@ which turns each one into a SMILES string.
 ## What's new in 1.7.0
 
 - **Runs on current TensorFlow.** TensorFlow 2.12 to 2.22, with Keras 2 and with Keras 3, and NumPy 2, OpenCV 5 and
-  Python 3.12 to 3.14. The functions, their arguments and their results are the same as in 1.6.0.
+  Python 3.12 to 3.14. The functions are the same as in 1.6.0, and so are the results: on TensorFlow 2.12 to 2.15 the
+  predictions are identical, and on newer TensorFlow the same boxes and cut-outs were found on the reference pages.
 - **Faster, with the same results.** On the same machine, 39 mostly dense patent pages run 2.0× faster than with
   1.6.0, and a patent page with 65 structures runs 7.5× faster with 47 % less peak memory.
   See [Speed](#speed).
@@ -45,8 +46,8 @@ which turns each one into a SMILES string.
 - **A lighter install and import.** `import decimer_segmentation` no longer imports matplotlib and scikit-image, and `numba`,
   `IPython` and `requests` are no longer installed with the package.
 
-Upgrading needs no code change, unless you call `set_inference_config()`. Every change is listed in
-[Upgrade notes](#upgrade-notes).
+Upgrading needs no code change, unless you call `set_inference_config()` or your own code needs `numba`, `IPython` or
+`requests`. Every change is listed in [Upgrade notes](#upgrade-notes).
 
 ## Install
 
@@ -65,9 +66,9 @@ The package works with the TensorFlow that you already have in that range; pip d
 `pip install decimer-segmentation` reads PDFs: no extra program is needed (see [Reading PDFs](#reading-pdfs)).
 
 **Hardware.** Any modern CPU works. A CUDA-compatible GPU with the matching drivers is recommended: it is
-significantly faster, and it is essential for large batch jobs.
+significantly faster, above all for large batch jobs.
 
-We strongly recommend a Conda environment for seamless dependency management.
+We strongly recommend a Conda environment.
 
 <details>
 <summary><b>Install in a Conda environment, from PyPI (stable release)</b></summary>
@@ -247,6 +248,52 @@ batch_segment("input_pdfs/", "output_structures/")
 The model is loaded once and kept, so the files after the first one start at once. Each segment can go straight to
 [DECIMER Image Transformer](https://github.com/Kohulan/DECIMER-Image_Transformer) for structure recognition.
 
+## Speed
+
+<p align="center">
+  <img src="assets/readme/speed.svg" width="100%" alt="Speed of 1.6.0 and 1.7.0 on the same machine. 39 pages, mostly dense patent pages: 161 s with 1.6.0, 80 s with 1.7.0 (2.0× faster); A patent page with 65 structures: 20.1 s with 1.6.0, 2.7 s with 1.7.0 (7.5× faster); Peak memory on that page, model included: 2,855 MB with 1.6.0, 1,514 MB with 1.7.0 (47 % less); Two sparse journal pages, time per page: 1.9 s with 1.6.0, 1.7 s with 1.7.0 (about the same).">
+</p>
+
+| Measured on the same machine | 1.6.0 | 1.7.0 | |
+|---|---|---|---|
+| 39 pages, mostly dense patent pages | 161 s | 80 s | 2.0× faster |
+| A patent page with 65 structures | 20.1 s | 2.7 s | 7.5× faster |
+| Peak memory on that page, model included | 2,855 MB | 1,514 MB | 47 % less |
+| Two sparse journal pages, time per page | 1.9 s | 1.7 s | about the same |
+| Start-up (import, load and warm up the model) | 19.1 s | 16.2 s | about the same |
+
+Medians of 3 runs, taken in turn, with TensorFlow 2.15.1 on a CPU (a shared virtual machine with 60 vCPUs, Xeon Gold 6230, load 30 to 54). Both versions give identical results on these pages. The time per page is for `segment_chemical_structures` with mask expansion, in a process that has loaded the model.
+
+Page streaming and batching change only how fast the work is done, not the results (on a CPU; see the GPU note
+below).
+
+- **PDF pages are read one at a time**, so the rendered pages are no longer all held in memory (1.6.0 rendered every
+  page first, at about 26 MB per page). In our test, a 200-page patent PDF on TensorFlow 2.22 stayed below 4.8 GB,
+  with the batch model and the 1,100 cut-outs it returned (334 MB) included. While the model looks at a page, the next
+  page is rendered and the previous one is cut into structures.
+- **Batching (TensorFlow 2.16 and newer):** `segment_chemical_structures_from_file` can send several pages to the model
+  in one call, which makes the model about 15 to 35 % faster per page on CPU. It needs a second copy of the model (about
+  10 s to build and 1.2 GB of memory, once per process), so a file is batched only where that pays: if it has 32 pages
+  or more (this builds the batch model), or if it has at least `batch_size` pages and the batch model for that
+  `batch_size` was built already in this process. So the first file of 32 pages or more in a process needs about
+  1.2 GB more memory than a shorter one. `batch_size=4` is the default and `batch_size=1` turns it off. On
+  TensorFlow 2.15 and older, and with `TF_USE_LEGACY_KERAS=1` (tf-keras), pages are never batched, so on
+  TensorFlow 2.15 and older the results stay exactly those of 1.6.0.
+  On a GPU, cuDNN may choose a different algorithm for a batch, so batched GPU results can differ slightly.
+- **Threads on a server:** TensorFlow uses every CPU core by default. On a machine with 60 vCPUs, 16 threads per process were
+  almost as fast as 60 with less than half of the CPU time, so several processes with about 16 threads each process more
+  pages per minute. Set it before the model is loaded, for example
+  `tf.config.threading.set_intra_op_parallelism_threads(16)`, or the environment variable `TF_NUM_INTRAOP_THREADS=16`.
+  (On our 39 test pages, 4, 16 and 60 threads gave identical results; floating-point sums can in principle depend on
+  the thread count.)
+
+```python
+# A long PDF in a process that keeps the model: batching is used from the first long file on
+segments, page_numbers = segment_chemical_structures_from_file(
+    "long_document.pdf", return_page_numbers=True, batch_size=4
+)
+```
+
 ## Settings
 
 Three detection settings can be changed with `set_inference_config()`. A setting that you do not give keeps its
@@ -273,52 +320,6 @@ The settings are fixed in the model when it is loaded. If a model is already loa
 warning and changes nothing: call `reset_model()` first. `reset_model()` keeps the settings as you left them (it does
 not restore the defaults). The `--fast` option of the `decimer_segmentation` module's command line uses
 `post_nms_rois=300`, `detection_max_instances=30` and `detection_min_confidence=0.7`.
-
-## Speed
-
-<p align="center">
-  <img src="assets/readme/speed.svg" width="100%" alt="Speed of 1.6.0 and 1.7.0 on the same machine. 39 pages, mostly dense patent pages: 161 s with 1.6.0, 80 s with 1.7.0 (2.0× faster); A patent page with 65 structures: 20.1 s with 1.6.0, 2.7 s with 1.7.0 (7.5× faster); Peak memory on that page, model included: 2,855 MB with 1.6.0, 1,514 MB with 1.7.0 (47 % less); A sparse journal page: 1.9 s with 1.6.0, 1.7 s with 1.7.0 (about the same).">
-</p>
-
-| Measured on the same machine | 1.6.0 | 1.7.0 | |
-|---|---|---|---|
-| 39 pages, mostly dense patent pages | 161 s | 80 s | 2.0× faster |
-| A patent page with 65 structures | 20.1 s | 2.7 s | 7.5× faster |
-| Peak memory on that page, model included | 2,855 MB | 1,514 MB | 47 % less |
-| A sparse journal page | 1.9 s | 1.7 s | about the same |
-| Start-up (import, load and warm up the model) | 19.1 s | 16.2 s | about the same |
-
-Medians of 3 runs, taken in turn, with TensorFlow 2.15.1 on a CPU (a shared 60-core Xeon Gold 6230, load 30 to 54). Both versions give identical results on these pages. The time per page is for `segment_chemical_structures` with mask expansion, in a process that has loaded the model.
-
-Page streaming and batching change only how fast the work is done, not the results (on a CPU; see the GPU note
-below).
-
-- **PDF pages are read one at a time**, so the rendered pages are no longer all held in memory (1.6.0 rendered every
-  page first, at about 26 MB per page). In our test, a 200-page patent PDF on TensorFlow 2.22 stayed below 4.8 GB,
-  with the batch model and the 1,100 cut-outs it returned (334 MB) included. While the model looks at a page, the next
-  page is rendered and the previous one is cut into structures.
-- **Batching (TensorFlow 2.16 and newer):** `segment_chemical_structures_from_file` can send several pages to the model
-  in one call, which makes the model about 15 to 35 % faster per page on CPU. It needs a second copy of the model (about
-  10 s to build and 1.2 GB of memory, once per process), so a file is batched only where that pays: if it has 32 pages
-  or more (this builds the batch model), or if it has at least `batch_size` pages and the batch model for that
-  `batch_size` was built already in this process. So the first file of 32 pages or more in a process needs about
-  1.2 GB more memory than a shorter one. `batch_size=4` is the default and `batch_size=1` turns it off. On
-  TensorFlow 2.15 and older, and with `TF_USE_LEGACY_KERAS=1` (tf-keras), pages are never batched, so on
-  TensorFlow 2.15 and older the results stay exactly those of 1.6.0.
-  On a GPU, cuDNN may choose a different algorithm for a batch, so batched GPU results can differ slightly.
-- **Threads on a server:** TensorFlow uses every CPU core by default. On a 60-core machine, 16 threads per process were
-  almost as fast as 60 with less than half of the CPU time, so several processes with about 16 threads each process more
-  pages per minute. Set it before the model is loaded, for example
-  `tf.config.threading.set_intra_op_parallelism_threads(16)`, or the environment variable `TF_NUM_INTRAOP_THREADS=16`.
-  (On our 39 test pages, 4, 16 and 60 threads gave identical results; floating-point sums can in principle depend on
-  the thread count.)
-
-```python
-# A long PDF in a process that keeps the model: batching is used from the first long file on
-segments, page_numbers = segment_chemical_structures_from_file(
-    "long_document.pdf", return_page_numbers=True, batch_size=4
-)
-```
 
 ## Reading PDFs
 
@@ -356,7 +357,7 @@ The Mask R-CNN model is publicly available:
   <img src="assets/readme/validation.svg" width="100%" alt="Validation results from the 2021 paper, in percent. Molecules: 99.5 % of segments hold complete structures, 92.8 % of the structure depictions were recognized, 12.6 % of segments hold additional elements. Phytochemistry: 100, 86.3 and 11.5. Journal of Natural Products: 100, 92.7 and 9.5.">
 </p>
 
-| Journal | Segments with complete structures | Structure depictions recognized | Segments with additional elements |
+| Journal | Segments with complete structures | Structure depictions recognized | Segments with additional elements (lower is better) |
 |---|---|---|---|
 | Molecules | 99.5 % | 92.8 % | 12.6 % |
 | Phytochemistry | 100.0 % | 86.3 % | 11.5 % |
@@ -369,7 +370,7 @@ The validation data and the analysis are in [`Validation/`](https://github.com/K
 **Changed in 1.7.0 (upgrading needs no code change, unless you call `set_inference_config()`: see below):**
 
 - TensorFlow 2.12 to 2.22 are supported, with Keras 2 and with Keras 3, and so are NumPy 2, OpenCV 5 and Python 3.12 to
-  3.14. The functions, their arguments and their results are the same as in 1.6.0: on TensorFlow 2.12 to 2.15 the
+  3.14. The functions and their results are the same as in 1.6.0 (one keyword argument is new, see below): on TensorFlow 2.12 to 2.15 the
   predictions are identical, and on newer TensorFlow the same boxes and cut-outs were found on the reference pages.
 - `import decimer_segmentation` no longer imports the old mask expansion (`decimer_segmentation.complete_structure`),
   so it no longer imports matplotlib and scikit-image. The old names at package level (`complete_structure_mask`,
