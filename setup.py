@@ -10,6 +10,13 @@ TENSORFLOW = "tensorflow>=2.12.0,<2.23"
 with open("README.md", "r") as fh:
     long_description = fh.read()
 
+# The README's pictures have paths relative to the repository, which GitHub shows but PyPI cannot
+# find: point them to the files on GitHub.
+long_description = long_description.replace(
+    'src="assets/',
+    'src="https://raw.githubusercontent.com/Kohulan/DECIMER-Image-Segmentation/master/assets/',
+)
+
 setuptools.setup(
     name="decimer_segmentation",
     version="1.7.0",
