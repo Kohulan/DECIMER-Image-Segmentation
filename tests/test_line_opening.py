@@ -98,6 +98,24 @@ def test_open_line_work_arrays_stay_the_image_size():
     assert peak < 16 * image.size, peak
 
 
+def test_open_line_runs_row_filters_only(monkeypatch):
+    """A column filter keeps OpenCV buffers of the kernel's height at the image width (memory grows with the kernel,
+    unseen by tracemalloc); the vertical pass runs as a row filter on the transposed image instead."""
+    kernel_sizes = []
+    box_filter = cv2.boxFilter
+
+    def spy(src, ddepth, ksize, *args, **kwargs):
+        kernel_sizes.append(tuple(ksize))
+        return box_filter(src, ddepth, ksize, *args, **kwargs)
+
+    monkeypatch.setattr(cv2, "boxFilter", spy)
+    image = np.zeros((40, 60), np.uint8)
+    for horizontal in (True, False):
+        ocs._open_line(image, 7, horizontal)
+    assert kernel_sizes
+    assert all(height == 1 for _, height in kernel_sizes), kernel_sizes
+
+
 def test_line_detection_uses_the_switch(monkeypatch):
     """With the switch on, the line masks come from _open_line (2 calls); off, from OpenCV (0 calls). Same mask."""
     rng = np.random.default_rng(1)
