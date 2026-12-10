@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.7.1](https://github.com/Kohulan/DECIMER-Image-Segmentation/compare/v1.7.0...v1.7.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* keep the user's TensorFlow settings at import ([9c62e7b](https://github.com/Kohulan/DECIMER-Image-Segmentation/commit/9c62e7bccea08fcdd58c6299d78da7d7429f4ef2))
+* leave the logging setup to the application ([a29abb0](https://github.com/Kohulan/DECIMER-Image-Segmentation/commit/a29abb0ade0e4ac841bdde3dd3ce780bab7f9b1f))
+
+
+### Performance Improvements
+
+* count line masks without padding by the kernel length ([0b58d44](https://github.com/Kohulan/DECIMER-Image-Segmentation/commit/0b58d4484e5f4f23e8466966d37e6d6bc9435fc1))
+* faster line masks on OpenCV 4, same output ([3e5bcc2](https://github.com/Kohulan/DECIMER-Image-Segmentation/commit/3e5bcc21ed6ba38738a3b07a905a4c19888aef24))
+* line masks with row filters only, 16-bit counts ([f9dd8ac](https://github.com/Kohulan/DECIMER-Image-Segmentation/commit/f9dd8ac037dca2d4ee2a5ab7c7c0631ed7fca445))
+
+
+### Documentation
+
+* remove the Repobeats image ([a596f32](https://github.com/Kohulan/DECIMER-Image-Segmentation/commit/a596f32c9b1eaaf6e1a91e6481c3ce0c1d208f33))
+
 ## [1.7.0](https://github.com/Kohulan/DECIMER-Image-Segmentation/compare/v1.6.0...v1.7.0) (2026-12-09)
 
 
