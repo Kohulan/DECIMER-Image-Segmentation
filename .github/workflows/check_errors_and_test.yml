@@ -101,3 +101,7 @@ jobs:
           package-name: release-please-action
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           start-version: '1.1.4'
+          # The python release type bumps setup.py; these files carry the version too (marked lines).
+          extra-files: |
+            decimer_segmentation/__init__.py
+            CITATION.cff
