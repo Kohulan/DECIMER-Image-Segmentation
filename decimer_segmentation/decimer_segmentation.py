@@ -53,8 +53,7 @@ from .mrcnn import model as modellib
 from .mrcnn import visualize
 from .mrcnn import moldetect
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
+# The package only logs; setting up logging (handlers, level) is the application's job.
 logger = logging.getLogger(__name__)
 
 # Constants
@@ -1024,6 +1023,7 @@ def reset_model() -> None:
 
 def main():
     """Command-line interface for DECIMER Segmentation."""
+    logging.basicConfig(level=logging.INFO)  # the command line shows its progress
 
     parser = argparse.ArgumentParser(
         description="Segment chemical structures from scientific literature"

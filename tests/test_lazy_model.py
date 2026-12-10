@@ -162,6 +162,59 @@ def test_import_keeps_the_users_tensorflow_settings(tmp_path, name, before, afte
     assert f"{name}: {after}" in result.stdout.splitlines()
 
 
+def _run_python(tmp_path, code: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ, PYTHONPATH=str(REPO_ROOT), TF_CPP_MIN_LOG_LEVEL="3")
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=600
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    return result
+
+
+def test_import_does_not_configure_the_root_logger(tmp_path):
+    """Setting up logging is the application's job: the import adds no handler and keeps level WARNING."""
+    result = _run_python(
+        tmp_path,
+        "import logging, decimer_segmentation\n"
+        "root = logging.getLogger()\n"
+        "print('root:', len(root.handlers), root.level)",
+    )
+    assert "root: 0 30" in result.stdout.splitlines()
+
+
+def test_app_logging_set_up_after_the_import_takes_effect(tmp_path):
+    """An application that sets up logging after the import gets its own settings."""
+    result = _run_python(
+        tmp_path,
+        "import logging, decimer_segmentation\n"
+        "logging.basicConfig(level=logging.DEBUG, format='app:%(message)s')\n"
+        "logging.getLogger('app').debug('hello')",
+    )
+    assert "app:hello" in result.stderr.splitlines()
+
+
+@pytest.mark.requires_model
+def test_cli_prints_its_progress(tmp_path):
+    """Run the real way (python -m), the command line still shows its info lines."""
+    import cv2
+
+    page = tmp_path / "blank.png"
+    cv2.imwrite(str(page), np.full((64, 64, 3), 255, dtype=np.uint8))
+    env = dict(os.environ, PYTHONPATH=str(REPO_ROOT), TF_CPP_MIN_LOG_LEVEL="3")
+    result = subprocess.run(
+        [sys.executable, "-m", "decimer_segmentation.decimer_segmentation", "-i", str(page), "-o",
+         str(tmp_path / "out")],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert "Processing:" in result.stderr
+    assert "No chemical structures found." in result.stderr
+
+
 def test_model_is_loaded_by_the_first_segmentation_and_kept(fake_loader):
     image = np.full((200, 200, 3), 255, dtype=np.uint8)
     assert fake_loader.loads == 0
