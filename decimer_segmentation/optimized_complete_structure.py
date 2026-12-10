@@ -298,28 +298,21 @@ def _open_line(image: np.ndarray, length: int, horizontal: bool) -> np.ndarray:
 
     Two openings with a line of n pixels are one opening with a line of m = 2n - 1 pixels, anchored at 2 * (n // 2),
     as OpenCV does it. The window of pixel x along the axis is [x - a, x - a + m - 1]. Erosion: the pixel stays if all
-    m pixels of its window are set, where pixels outside the image count as set. Dilation: the pixel is set if any
-    eroded pixel lies in its window, where pixels outside count as not set.
+    m pixels of its window are set, where pixels outside the image count as set; so it counts the unset pixels, and
+    the box filter's zero border adds none. Dilation: the pixel is set if any eroded pixel lies in its window, where
+    pixels outside count as not set. The counts keep the image's size, whatever the kernel length.
     """
     m = 2 * length - 1
     a = 2 * (length // 2)
-    if horizontal:
-        pad = (0, 0, a, m - 1 - a)  # top, bottom, left, right
-        ksize = (m, 1)  # (width, height)
-    else:
-        pad = (a, m - 1 - a, 0, 0)
-        ksize = (1, m)
-    height, width = image.shape
+    ksize, anchor = ((m, 1), (a, 0)) if horizontal else ((1, m), (0, a))  # (width, height), (x, y)
 
-    def window_counts(values: np.ndarray, outside: int) -> np.ndarray:
-        padded = cv2.copyMakeBorder(values, *pad, cv2.BORDER_CONSTANT, value=outside)
-        counts = cv2.boxFilter(
-            padded, cv2.CV_32S, ksize, anchor=(0, 0), normalize=False, borderType=cv2.BORDER_CONSTANT
+    def window_counts(values: np.ndarray) -> np.ndarray:
+        return cv2.boxFilter(
+            values, cv2.CV_32S, ksize, anchor=anchor, normalize=False, borderType=cv2.BORDER_CONSTANT
         )
-        return counts[:height, :width]
 
-    eroded = (window_counts((image > 0).astype(np.uint8), 1) == m).astype(np.uint8)
-    return (window_counts(eroded, 0) > 0).astype(np.uint8) * 255
+    eroded = (window_counts((image == 0).astype(np.uint8)) == 0).astype(np.uint8)
+    return (window_counts(eroded) > 0).astype(np.uint8) * 255
 
 
 def _detect_hough_lines(

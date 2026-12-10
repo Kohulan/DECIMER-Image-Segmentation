@@ -79,6 +79,25 @@ def test_open_line_of_one_pixel_returns_the_input():
         assert np.array_equal(ocs._open_line(image, 1, horizontal), image)
 
 
+def test_open_line_work_arrays_stay_the_image_size():
+    """A kernel much longer than the image must not grow the work arrays (counted allocations, not RSS).
+
+    Counts of the image's own size take a few bytes per pixel; arrays padded by the kernel length take
+    about 5 bytes per pixel times (width + m - 1) / width, here over 30 per image pixel.
+    """
+    import tracemalloc
+
+    image = np.zeros((200, 1000), np.uint8)
+    image[50, :] = 255
+    tracemalloc.start()
+    try:
+        ocs._open_line(image, 3000, True)  # m = 5999, six times the image width
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 16 * image.size, peak
+
+
 def test_line_detection_uses_the_switch(monkeypatch):
     """With the switch on, the line masks come from _open_line (2 calls); off, from OpenCV (0 calls). Same mask."""
     rng = np.random.default_rng(1)
