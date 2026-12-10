@@ -9,7 +9,7 @@ Optimized for production performance 2024
 Performance Optimizations Applied:
 - Model warmup to eliminate cold-start latency
 - Reduced proposal count (POST_NMS_ROIS_INFERENCE: 1000→500)
-- cuDNN autotuning for GPU operations
+- cuDNN autotuning for GPU operations (TensorFlow's own default)
 - TensorFlow graph optimizations
 
 Importing this module does not download or load the model. get_model() does that
@@ -22,12 +22,13 @@ from __future__ import annotations
 import os
 
 # =============================================================================
-# PERFORMANCE: Set environment variables BEFORE importing TensorFlow
+# Environment variables, BEFORE importing TensorFlow. A value the user set is kept.
 # =============================================================================
-os.environ["TF_CUDNN_USE_AUTOTUNE"] = "1"
+# TF_CUDNN_USE_AUTOTUNE is left alone: cuDNN autotuning is on by default in TensorFlow.
 # TF_ENABLE_ONEDNN_OPTS is left alone: TensorFlow turns oneDNN on only for CPUs where it helps.
 # Forced on, TF 2.22 runs oneDNN's reference convolutions on CPUs without AVX-512 (minutes a page).
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
+# TF_CPP_MIN_LOG_LEVEL is only a default: quieter TensorFlow C++ logs, unless the user chose a level.
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
 import collections
 import contextlib
