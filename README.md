@@ -273,6 +273,16 @@ below).
   `tf.config.threading.set_intra_op_parallelism_threads(16)`, or the environment variable `TF_NUM_INTRAOP_THREADS=16`.
   (On our 39 test pages, 4, 16 and 60 threads gave identical results; floating-point sums can in principle depend on
   the thread count.)
+- **Memory in long-running processes:** in one process, repeated calls use more memory during the first few hundred
+  calls, then stay flat. This comes from TensorFlow's thread pools; it is not a leak. In our test (the same page
+  1,000 times, on a machine with 60 vCPUs, TensorFlow's default threads), the process grew by about 1.1 GB on
+  TensorFlow 2.15 and 0.7 GB on TensorFlow 2.22, and then stayed flat. With 2 inter-op threads (and 4 or 16 intra-op
+  threads) it grew by less than 100 MB, also on 39 different pages in turn. The inter-op threads matter most: 16
+  intra-op threads with the default inter-op threads still grew by about 0.6 GB. So on a server, set both before the
+  model is loaded, for example `tf.config.threading.set_inter_op_parallelism_threads(2)`, or the environment variable
+  `TF_NUM_INTEROP_THREADS=2`. On our test page this did not make a page slower. On Linux, the glibc setting
+  `MALLOC_MMAP_THRESHOLD_=1048576` (in the environment before Python starts) also cut the growth with the default
+  threads, from 0.65 to 1.1 GB to about 0.2 GB after 300 calls.
 
 ```python
 # A long PDF in a process that keeps the model: batching is used from the first long file on

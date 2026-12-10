@@ -1343,8 +1343,11 @@ class MaskRCNN:
         less overhead than predict() (no data pipeline, no callbacks). Do not replace it with a
         direct eager call of the model, self.keras_model(tensors, training=False): under TF 2.15
         on CPU that leaks about 3.5 MB per call (200 calls on 3 images grew the process from
-        1.79 to 2.49 GB, linearly). predict_on_batch() stays flat (1.77 to 1.73 GB over 200
-        calls), is about 30 % faster, and returns the same detections.
+        1.79 to 2.49 GB, linearly). predict_on_batch() does not leak, is about 30 % faster, and
+        returns the same detections. Its memory grows over the first few hundred calls with
+        TensorFlow's thread pools (the inter-op pool most), then stays flat: on a 60-core
+        machine about +0.7 to +1.1 GB with the default pools, under 100 MB with 2 inter-op
+        threads (see the README, "Memory in long-running processes").
         """
         detections, mrcnn_mask, molded_images, windows = self._forward(images)
 
