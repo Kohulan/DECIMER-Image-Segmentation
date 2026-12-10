@@ -265,20 +265,54 @@ def _detect_horizontal_vertical_lines(
 
     structure_height, structure_width = max_depiction_size
 
-    # Detect horizontal lines
-    horizontal_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (structure_width, 1))
-    horizontal_mask = cv2.morphologyEx(
-        img_uint8, cv2.MORPH_OPEN, horizontal_kernel, iterations=2
-    )
+    if _COUNT_LINES:
+        horizontal_mask = _open_line(img_uint8, structure_width, True)
+        vertical_mask = _open_line(img_uint8, structure_height, False)
+    else:
+        # Detect horizontal lines
+        horizontal_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (structure_width, 1))
+        horizontal_mask = cv2.morphologyEx(
+            img_uint8, cv2.MORPH_OPEN, horizontal_kernel, iterations=2
+        )
 
-    # Detect vertical lines
-    vertical_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, structure_height))
-    vertical_mask = cv2.morphologyEx(
-        img_uint8, cv2.MORPH_OPEN, vertical_kernel, iterations=2
-    )
+        # Detect vertical lines
+        vertical_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, structure_height))
+        vertical_mask = cv2.morphologyEx(
+            img_uint8, cv2.MORPH_OPEN, vertical_kernel, iterations=2
+        )
 
     # Combine and return as boolean
     return (horizontal_mask > 127) | (vertical_mask > 127)
+
+
+# OpenCV 5 opens with long line kernels fast; OpenCV 4 takes about a second a page. There the line masks are
+# counted (_open_line), which gives the same masks.
+_COUNT_LINES = int(cv2.__version__.split(".")[0]) < 5
+
+
+def _open_line(image: np.ndarray, length: int, horizontal: bool) -> np.ndarray:
+    """The same array as cv2.morphologyEx(image, cv2.MORPH_OPEN, kernel, iterations=2), by counting.
+
+    `kernel` is a rect of `length` pixels along one axis (horizontal: (length, 1), else (1, length)). `image` is
+    2-D uint8 with values 0 or 255 only; for other values the result differs from OpenCV's.
+
+    Two openings with a line of n pixels are one opening with a line of m = 2n - 1 pixels, anchored at 2 * (n // 2),
+    as OpenCV does it. The window of pixel x along the axis is [x - a, x - a + m - 1]. Erosion: the pixel stays if all
+    m pixels of its window are set, where pixels outside the image count as set; so it counts the unset pixels, and
+    the box filter's zero border adds none. Dilation: the pixel is set if any eroded pixel lies in its window, where
+    pixels outside count as not set. The counts keep the image's size, whatever the kernel length.
+    """
+    m = 2 * length - 1
+    a = 2 * (length // 2)
+    ksize, anchor = ((m, 1), (a, 0)) if horizontal else ((1, m), (0, a))  # (width, height), (x, y)
+
+    def window_counts(values: np.ndarray) -> np.ndarray:
+        return cv2.boxFilter(
+            values, cv2.CV_32S, ksize, anchor=anchor, normalize=False, borderType=cv2.BORDER_CONSTANT
+        )
+
+    eroded = (window_counts((image == 0).astype(np.uint8)) == 0).astype(np.uint8)
+    return (window_counts(eroded) > 0).astype(np.uint8) * 255
 
 
 def _detect_hough_lines(
