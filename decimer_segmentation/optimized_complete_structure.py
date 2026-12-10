@@ -301,18 +301,23 @@ def _open_line(image: np.ndarray, length: int, horizontal: bool) -> np.ndarray:
     m pixels of its window are set, where pixels outside the image count as set; so it counts the unset pixels, and
     the box filter's zero border adds none. Dilation: the pixel is set if any eroded pixel lies in its window, where
     pixels outside count as not set. The counts keep the image's size, whatever the kernel length.
+
+    Only row filters run: a column filter keeps OpenCV buffers of the kernel's height at the image width, so the
+    vertical pass runs on the transposed image. The counts are 16-bit: exact for m < 65536; above that they
+    saturate, which still keeps zero and non-zero apart, the only thing read.
     """
+    rows = image if horizontal else cv2.transpose(image)
     m = 2 * length - 1
     a = 2 * (length // 2)
-    ksize, anchor = ((m, 1), (a, 0)) if horizontal else ((1, m), (0, a))  # (width, height), (x, y)
 
     def window_counts(values: np.ndarray) -> np.ndarray:
-        return cv2.boxFilter(
-            values, cv2.CV_32S, ksize, anchor=anchor, normalize=False, borderType=cv2.BORDER_CONSTANT
+        return cv2.boxFilter(  # kernel (width, height) = (m, 1), anchor (x, y) = (a, 0)
+            values, cv2.CV_16U, (m, 1), anchor=(a, 0), normalize=False, borderType=cv2.BORDER_CONSTANT
         )
 
-    eroded = (window_counts((image == 0).astype(np.uint8)) == 0).astype(np.uint8)
-    return (window_counts(eroded) > 0).astype(np.uint8) * 255
+    eroded = (window_counts((rows == 0).astype(np.uint8)) == 0).astype(np.uint8)
+    opened = (window_counts(eroded) > 0).astype(np.uint8) * 255
+    return opened if horizontal else cv2.transpose(opened)
 
 
 def _detect_hough_lines(
