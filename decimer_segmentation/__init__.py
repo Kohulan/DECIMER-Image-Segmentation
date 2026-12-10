@@ -10,7 +10,7 @@ For comments, bug reports or feature requests,
 please raise an issue on our GitHub repository.
 """
 
-__version__ = "1.7.0"
+__version__ = "1.7.0"  # x-release-please-version
 
 __all__ = [
     "decimer_segmentation",

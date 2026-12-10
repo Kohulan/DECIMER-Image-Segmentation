@@ -91,10 +91,36 @@ def test_versions_agree(monkeypatch):
     setup_version = run_setup(monkeypatch)["version"]
     citation = (REPO_ROOT / "CITATION.cff").read_text().splitlines()
     citation_version = next(
-        line.split(":", 1)[1].strip().strip("'\"") for line in citation if line.startswith("version:")
+        line.split(":", 1)[1].split("#", 1)[0].strip().strip("'\"")
+        for line in citation
+        if line.startswith("version:")
     )
 
-    assert setup_version == decimer_segmentation.__version__ == citation_version == "1.7.0"
+    assert setup_version == decimer_segmentation.__version__ == citation_version
+
+
+# release-please bumps setup.py itself; every other file that carries the version must be one of its extra files,
+# with the version line marked, or the release pull request fails test_versions_agree.
+VERSION_FILES = {"decimer_segmentation/__init__.py": "__version__", "CITATION.cff": "version:"}
+
+
+def test_release_please_bumps_every_version_file():
+    workflow = (REPO_ROOT / ".github" / "workflows" / "check_errors_and_test.yml").read_text().splitlines()
+    start = next((i for i, line in enumerate(workflow) if line.strip().startswith("extra-files:")), None)
+    assert start is not None, "the release-please step has no extra-files"
+    indent = len(workflow[start]) - len(workflow[start].lstrip())
+    extra_files = []
+    for line in workflow[start + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        if line.strip():
+            extra_files.append(line.strip())
+
+    assert sorted(extra_files) == sorted(VERSION_FILES)
+    for path, prefix in VERSION_FILES.items():
+        lines = [line for line in (REPO_ROOT / path).read_text().splitlines() if line.startswith(prefix)]
+        assert len(lines) == 1, path
+        assert "x-release-please-version" in lines[0], path
 
 
 def matrix_row_packages(name):

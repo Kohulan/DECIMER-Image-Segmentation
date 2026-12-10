@@ -19,7 +19,7 @@ authors:
 
   
 title: "DECIMER-Image-Segmentation"
-version: 1.7.0
+version: 1.7.0 # x-release-please-version
 doi: 10.5281/zenodo.7299334
 date-released: 2026-12-08
 url: "https://github.com/Kohulan/DECIMER-Image-Segmentation"
