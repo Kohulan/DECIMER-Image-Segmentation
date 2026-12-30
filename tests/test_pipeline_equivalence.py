@@ -11,6 +11,7 @@ from decimer_segmentation import decimer_segmentation as ds
 from tests import oracle_postprocess as oracle
 from tests.helpers import assert_same_segments, boxes_from_detect
 from tests.test_expansion_equivalence import CASES
+from tests.test_expansion_equivalence import kernel_of_1_7_0  # noqa: F401 - autouse here too: the kernel rule of 1.7.0
 
 
 class BoxOnlyModel:

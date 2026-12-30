@@ -362,6 +362,15 @@ The validation data and the analysis are in [`Validation/`](https://github.com/K
 
 ## Upgrade notes
 
+**Changed in 1.7.4:**
+
+- Images that show one structure, cut from a page, keep their atom labels. The mask expansion joins labels to their
+  bonds with a square kernel. Its size came from the image width only (1/185 of it: 13 px on a 300 dpi A4 page), so an
+  857 px wide cut of such a page got 4 px, and the box cut off labels such as NH, F or O at the edge of the drawing.
+  Now the kernel is at least twice the line width of the drawing in the detected masks. On a full page the width
+  still gives the larger kernel (on a 300 dpi A4 page, for lines up to 6 px wide), so page results do not change.
+  The old, deprecated `decimer_segmentation.complete_structure` module keeps the width rule.
+
 **Changed in 1.7.3:**
 
 - The weights download goes to a temporary file. The file gets the name `mask_rcnn_molecule.h5` only when it is complete

@@ -98,17 +98,17 @@ def _expand_items(
     binarized = _binarize_image_fast(image, threshold=0.72)
     if debug:
         _debug_plot(binarized, "Binarized Image")
-    blur_factor = max(2, width // 185)
-    kernel = np.ones((blur_factor, blur_factor), dtype=np.uint8)
-    eroded = cv2.erode(binarized.astype(np.uint8) * 255, kernel, iterations=1) > 127
-    if debug:
-        _debug_plot(eroded, "Eroded Image")
-
     segmentation_mask = np.zeros((height, width), dtype=bool)
     for item in items:
         if item is not None:
             (y0, x0, y1, x1), crop = item
             segmentation_mask[y0:y1, x0:x1] |= crop
+    blur_factor = _blur_factor(width, binarized, items)
+    kernel = np.ones((blur_factor, blur_factor), dtype=np.uint8)
+    eroded = cv2.erode(binarized.astype(np.uint8) * 255, kernel, iterations=1) > 127
+    if debug:
+        _debug_plot(eroded, "Eroded Image")
+
     exclusion_mask = _create_exclusion_mask(
         binarized, eroded, segmentation_mask, max_depiction_size, kernel, debug=debug
     )
@@ -189,6 +189,40 @@ def _binarize_image_fast(image: np.ndarray, threshold: float = 0.72) -> np.ndarr
     normalized = gray.astype(np.float32) / 255.0
 
     return normalized > threshold
+
+
+def _blur_factor(width: int, binarized: np.ndarray, items: list) -> int:
+    """Side of the square kernel that joins a structure's atom labels to its bonds (in pixels).
+
+    A page gets 1/185 of its width: 13 px on a 300 dpi A4 page. An image cut from a page is narrower, but
+    its drawing is not smaller, so the kernel is at least twice the line width of the drawing. The line
+    width is measured in each mask; of these, the lower middle value counts, so that one mask on a filled
+    area (a photo, a dark box) cannot set it. On a page the width gives the larger kernel, so pages keep
+    the kernel they had before.
+    """
+    widths = []
+    for item in items:
+        if item is not None:
+            (y0, x0, y1, x1), crop = item
+            line_width = _line_width(~binarized[y0:y1, x0:x1] & crop)
+            if line_width > 0:
+                widths.append(line_width)
+    line_width = sorted(widths)[(len(widths) - 1) // 2] if widths else 0.0
+    return max(2, width // 185, int(2 * line_width))
+
+
+def _line_width(ink: np.ndarray) -> float:
+    """Width of the lines of `ink` across the lines, at any angle; 0.0 without ink.
+
+    Twice the median distance to the background on the middle lines of the ink (the pixels where the
+    distance has a local maximum): exact for lines an even number of pixels wide, one pixel more for odd.
+    """
+    if not ink.any():
+        return 0.0
+    ink = np.pad(ink, 1)  # pixels outside the box count as background
+    distance = cv2.distanceTransform(ink.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    middle = ink & (distance >= cv2.dilate(distance, np.ones((3, 3), np.uint8)))
+    return float(2 * np.median(distance[middle]))
 
 
 def _create_exclusion_mask(

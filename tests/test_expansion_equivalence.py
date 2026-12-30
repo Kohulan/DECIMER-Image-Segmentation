@@ -2,6 +2,9 @@
 
 The cases are drawn here, at test time: the new code and the oracle see the same pixels in the same
 run, so OpenCV's drawing (which differs between versions) cannot matter.
+
+Both sides use the kernel rule of 1.7.0 (width // 185): these tests compare how the masks are expanded. Since
+1.7.4 the kernel can be larger on images that are narrow for their drawing (tests/test_kernel_scale.py).
 """
 
 import cv2
@@ -11,6 +14,11 @@ import pytest
 from decimer_segmentation import optimized_complete_structure as ocs
 from tests import oracle_postprocess as oracle
 from tests.golden import LEGACY_MAX_DEPICTION_SIZE as LEGACY_SIZE, TEST_PAGE_PNG, legacy_case
+
+
+@pytest.fixture(autouse=True)
+def kernel_of_1_7_0(monkeypatch):
+    monkeypatch.setattr(ocs, "_blur_factor", lambda width, binarized, items: max(2, width // 185))
 
 
 def page_and(*extra):
