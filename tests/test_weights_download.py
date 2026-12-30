@@ -20,17 +20,23 @@ from decimer_segmentation import decimer_segmentation as ds
 PAYLOAD = os.urandom(64 * 1024)
 
 
+def refuse(*args):
+    raise PermissionError(args[-1])
+
+
 @pytest.fixture
 def server(tmp_path, monkeypatch):
     """A local web server for the weights. Halfway through a download it lists the weights folder."""
     for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("PYSTOW_HOME", str(tmp_path))  # where downloads went before (pystow.ensure)
-    state = SimpleNamespace(folder=tmp_path / "DECIMER-Segmentation_model", halfway=None)
-    state.folder.mkdir()
+    monkeypatch.setenv("PYSTOW_HOME", str(tmp_path))  # where pystow.ensure() saved the weights before
+    folder = tmp_path / "DECIMER-Segmentation_model"
+    state = SimpleNamespace(folder=folder, weights=folder / ds.MODEL_FILENAME, requests=0, halfway=None,
+                            at_halfway=lambda: None)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            state.requests += 1
             if self.path.startswith("/missing/"):
                 self.send_error(404)
                 return
@@ -40,28 +46,37 @@ def server(tmp_path, monkeypatch):
             half = len(PAYLOAD) // 2
             self.wfile.write(PAYLOAD[:half])
             self.wfile.flush()
-            time.sleep(0.5)  # the client has opened its output file and written the first half
-            state.halfway = sorted(os.listdir(state.folder))
+            deadline = time.monotonic() + 10
+            while not os.listdir(folder) and time.monotonic() < deadline:  # until the client has opened its file
+                time.sleep(0.005)
+            state.halfway = sorted(os.listdir(folder))
+            state.at_halfway()
             self.wfile.write(PAYLOAD[half:])
 
         def log_message(self, *args):
             pass
 
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    state.url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    state.missing_url = f"{base}/missing/{ds.MODEL_FILENAME}"
+
+    def download(url=f"{base}/{ds.MODEL_FILENAME}", verbose=0, **kwargs):
+        return ds.download_trained_weights(url, str(folder), verbose=verbose, **kwargs)
+
+    state.download = download
     yield state
     httpd.shutdown()
     httpd.server_close()
 
 
-def test_the_weights_file_appears_only_when_complete(server):
-    path = ds.download_trained_weights(f"{server.url}/{ds.MODEL_FILENAME}", str(server.folder), verbose=0)
+@pytest.mark.parametrize("md5", [None, hashlib.md5(PAYLOAD).hexdigest()], ids=["no checksum", "right checksum"])
+def test_the_weights_file_appears_only_when_complete(server, md5):
+    path = server.download(md5=md5)
 
     assert server.halfway and ds.MODEL_FILENAME not in server.halfway  # something is written, but not as the weights
-    assert path == str(server.folder / ds.MODEL_FILENAME)
-    assert (server.folder / ds.MODEL_FILENAME).read_bytes() == PAYLOAD
+    assert path == str(server.weights)
+    assert server.weights.read_bytes() == PAYLOAD
     assert os.listdir(server.folder) == [ds.MODEL_FILENAME]  # no temporary file is left
 
 
@@ -69,81 +84,70 @@ def test_the_weights_file_gets_the_usual_permissions(server):
     """A cache shared by several users must stay readable: the file gets the umask's mode, as any new file."""
     umask = os.umask(0)
     os.umask(umask)
-    path = ds.download_trained_weights(f"{server.url}/{ds.MODEL_FILENAME}", str(server.folder), verbose=0)
 
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o666 & ~umask
+    assert stat.S_IMODE(os.stat(server.download()).st_mode) == 0o666 & ~umask
+
+
+def test_existing_weights_are_not_downloaded_again(server):
+    server.folder.mkdir()
+    server.weights.write_bytes(b"weights from before")
+
+    assert server.download() == str(server.weights)
+    assert server.requests == 0
+    assert server.weights.read_bytes() == b"weights from before"
 
 
 def test_a_failed_download_leaves_no_file(server):
     with pytest.raises(Exception):
-        ds.download_trained_weights(f"{server.url}/missing/{ds.MODEL_FILENAME}", str(server.folder), verbose=0)
+        server.download(server.missing_url)
 
     assert os.listdir(server.folder) == []
 
 
 def test_a_failed_rename_leaves_no_temporary_file(server, monkeypatch):
-    def refuse(source, target):
-        raise PermissionError(target)
-
     monkeypatch.setattr(ds.os, "replace", refuse)
     with pytest.raises(PermissionError):
-        ds.download_trained_weights(f"{server.url}/{ds.MODEL_FILENAME}", str(server.folder), verbose=0)
+        server.download()
 
     assert os.listdir(server.folder) == []
 
 
 def test_weights_put_in_place_by_another_process_win_over_a_failed_rename(server, monkeypatch):
     """Windows cannot replace a file that another process has open: that process downloaded the weights first."""
-    (server.folder / ds.MODEL_FILENAME).write_bytes(b"weights of the other process")
-
-    def refuse(source, target):
-        raise PermissionError(target)
-
+    server.at_halfway = lambda: server.weights.write_bytes(b"weights of the other process")
     monkeypatch.setattr(ds.os, "replace", refuse)
-    path = ds.download_trained_weights(f"{server.url}/{ds.MODEL_FILENAME}", str(server.folder), verbose=0)
 
-    assert path == str(server.folder / ds.MODEL_FILENAME)
-    assert (server.folder / ds.MODEL_FILENAME).read_bytes() == b"weights of the other process"
+    assert server.download() == str(server.weights)
+    assert server.weights.read_bytes() == b"weights of the other process"
     assert os.listdir(server.folder) == [ds.MODEL_FILENAME]
 
 
 def test_a_download_with_the_wrong_checksum_leaves_no_file(server):
     """A wrong body (for example a login page sent with status 200) never becomes the weights."""
     with pytest.raises(pystow.utils.HexDigestError):
-        ds.download_trained_weights(f"{server.url}/{ds.MODEL_FILENAME}", str(server.folder), verbose=0, md5="0" * 32)
+        server.download(md5="0" * 32)
 
     assert os.listdir(server.folder) == []
 
 
-def test_a_download_with_the_right_checksum_is_kept(server):
-    md5 = hashlib.md5(PAYLOAD).hexdigest()
-    path = ds.download_trained_weights(f"{server.url}/{ds.MODEL_FILENAME}", str(server.folder), verbose=0, md5=md5)
-
-    assert (server.folder / ds.MODEL_FILENAME).read_bytes() == PAYLOAD
-    assert path == str(server.folder / ds.MODEL_FILENAME)
-
-
 def test_a_cleanup_error_does_not_hide_the_download_error(server, monkeypatch):
-    def refuse(path):
-        raise PermissionError(path)
-
     monkeypatch.setattr(ds.os, "remove", refuse)
     with pytest.raises(Exception) as raised:
-        ds.download_trained_weights(f"{server.url}/missing/{ds.MODEL_FILENAME}", str(server.folder), verbose=0)
+        server.download(server.missing_url)
 
     assert not isinstance(raised.value, PermissionError)
 
 
 def test_the_download_prints_nothing_and_names_the_weights_in_its_progress_bar(server, capsys):
-    ds.download_trained_weights(f"{server.url}/{ds.MODEL_FILENAME}", str(server.folder), verbose=1)
+    server.download(verbose=1)
     out, err = capsys.readouterr()
 
     assert out == ""  # the package only logs
-    assert f"Downloading {ds.MODEL_FILENAME}:" in err or f"Downloading {ds.MODEL_FILENAME} " in err
+    assert f"Downloading {ds.MODEL_FILENAME}" in err
     assert ".part" not in err
 
 
 def test_verbose_0_shows_no_progress_bar(server, capsys):
-    ds.download_trained_weights(f"{server.url}/{ds.MODEL_FILENAME}", str(server.folder), verbose=0)
+    server.download()
 
     assert capsys.readouterr() == ("", "")

@@ -61,7 +61,8 @@ MODEL_DOWNLOAD_URL = (
     "https://zenodo.org/record/10663579/files/mask_rcnn_molecule.h5?download=1"
 )
 MODEL_FILENAME = "mask_rcnn_molecule.h5"
-MODEL_MD5 = "edd1e6e469cfff7efa6bf8c38441a529"  # Zenodo's checksum of MODEL_FILENAME
+MODEL_MD5 = "edd1e6e469cfff7efa6bf8c38441a529"  # Zenodo's checksum and size (bytes) of MODEL_FILENAME
+MODEL_SIZE = 272650600
 
 # PDF pages are rendered at this resolution, by one of these libraries (pdf_backend).
 PDF_RENDER_DPI = 300
@@ -165,14 +166,25 @@ def _build_model(config) -> modellib.MaskRCNN:
         logger.debug(f"Some optimizer options not available: {e}")
 
     model_path = pystow.join("DECIMER-Segmentation_model")
+    weights_path = os.path.join(model_path, MODEL_FILENAME)
     logger.debug("Model path: %s", model_path)
-    if not os.path.exists(os.path.join(model_path, MODEL_FILENAME)):
+    if not os.path.exists(weights_path):
         logger.info("Downloading model weights...")
         download_trained_weights(MODEL_DOWNLOAD_URL, str(model_path), md5=MODEL_MD5)
         logger.info("Successfully downloaded the segmentation model weights!")
 
     model = modellib.MaskRCNN(mode="inference", model_dir=".", config=_own_copy(config))
-    model.load_weights(os.path.join(model_path, MODEL_FILENAME), by_name=True)
+    try:
+        model.load_weights(weights_path, by_name=True)
+    except OSError:
+        # Up to 1.7.2 a killed download left a weights file cut short. Only a file shorter than the weights is
+        # replaced: a complete file that does not load is kept, and the error is raised.
+        if os.path.getsize(weights_path) >= MODEL_SIZE:
+            raise
+        logger.warning("The weights file %s is cut short; downloading it again.", weights_path)
+        os.remove(weights_path)
+        download_trained_weights(MODEL_DOWNLOAD_URL, str(model_path), md5=MODEL_MD5)
+        model.load_weights(weights_path, by_name=True)
 
     return model
 
@@ -261,7 +273,7 @@ def _warmup_model(model: modellib.MaskRCNN) -> None:
 
 
 def download_trained_weights(model_url: str, model_path: str, verbose=1, md5: Optional[str] = None) -> str:
-    """Download the trained weights from `model_url` to MODEL_FILENAME in the folder `model_path`.
+    """Download the trained weights from `model_url` to MODEL_FILENAME in the folder `model_path`, if not there yet.
 
     The download goes to a temporary file in that folder, which gets the weights' name only when it is complete
     and, if `md5` is given, has that checksum. So no process sees a half-written or wrong weights file: not another
@@ -278,6 +290,8 @@ def download_trained_weights(model_url: str, model_path: str, verbose=1, md5: Op
         str: the path of the weights file.
     """
     weights_path = os.path.join(model_path, MODEL_FILENAME)
+    if os.path.exists(weights_path):
+        return weights_path
     partial_path = f"{weights_path}.{uuid.uuid4().hex}.part"
     os.makedirs(model_path, exist_ok=True)
     try:
