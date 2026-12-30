@@ -375,7 +375,7 @@ The validation data and the analysis are in [`Validation/`](https://github.com/K
   autotuning is TensorFlow's own default.
 - `import decimer_segmentation` no longer calls `logging.basicConfig()`. Your application's logging setup now works even
   if it runs after the import. Without a logging setup, the package's info lines ("Warming up model...") are not shown;
-  warnings still are. The command line prints its progress as before.
+  warnings still are, as the message text only. The command line prints its progress as before.
 
 **Changed in 1.7.0 (upgrading needs no code change, unless you call `set_inference_config()`: see below):**
 
