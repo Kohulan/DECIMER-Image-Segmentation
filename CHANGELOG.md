@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.4](https://github.com/Kohulan/DECIMER-Image-Segmentation/compare/v1.7.3...v1.7.4) (2026-12-30)
+
+
+### Bug Fixes
+
+* the mask expansion kernel follows the drawing on images cut from a page ([#163](https://github.com/Kohulan/DECIMER-Image-Segmentation/issues/163)) ([cad45fa](https://github.com/Kohulan/DECIMER-Image-Segmentation/commit/cad45fa2acf730aca19d3874db6019969d214336))
+
 ## [1.7.3](https://github.com/Kohulan/DECIMER-Image-Segmentation/compare/v1.7.2...v1.7.3) (2026-12-30)
 
 
