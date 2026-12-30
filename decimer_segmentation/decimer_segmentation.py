@@ -38,6 +38,7 @@ import numbers
 import queue
 from typing import List, Tuple, Union, Optional
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import argparse
@@ -258,24 +259,34 @@ def _warmup_model(model: modellib.MaskRCNN) -> None:
         logger.warning(f"Model warmup encountered issue: {e}")
 
 
-def download_trained_weights(model_url: str, model_path: str, verbose=1):
-    """This function downloads the trained modelto a given location.
-    If the model exists on the given location this function
-    will be skipped.
+def download_trained_weights(model_url: str, model_path: str, verbose=1) -> str:
+    """Download the trained weights from `model_url` to MODEL_FILENAME in the folder `model_path`.
+
+    The download goes to a temporary file in that folder, which gets the weights' name only when it is complete.
+    So no process sees a half-written weights file: not another process that loads the model at the same time,
+    and not a later run after a killed download (that leaves only its temporary file).
 
     Args:
-        model_url (str): trained model url for downloading.
-        model_path (str): model default path to download.
+        model_url (str): where to download the trained weights from.
+        model_path (str): the folder for the weights file.
 
     Returns:
-        path (str): downloaded model.
+        str: the path of the weights file.
     """
-    # Download trained models
+    weights_path = os.path.join(model_path, MODEL_FILENAME)
+    partial_path = f"{weights_path}.{uuid.uuid4().hex}.part"
     if verbose > 0:
         print("Downloading trained model to " + str(model_path))
-    model_path = pystow.ensure("DECIMER-Segmentation_model", url=model_url)
+    os.makedirs(model_path, exist_ok=True)
+    try:
+        pystow.utils.download(model_url, partial_path)
+        os.replace(partial_path, weights_path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(partial_path)
     if verbose > 0:
         print("... done downloading trained model!")
+    return weights_path
 
 
 def __getattr__(name: str):
