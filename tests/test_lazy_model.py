@@ -301,6 +301,9 @@ class FakeMaskRCNN:
         FakeMaskRCNN.created.append(self)
 
     def load_weights(self, path, by_name=False):
+        with open(path, "rb") as file:
+            if file.read(3) == b"cut":  # as h5py with a weights file that a killed download cut short
+                raise OSError(f"Unable to synchronously open file (truncated file): {path}")
         self.weights = path
 
 
@@ -310,10 +313,11 @@ def real_loader(tmp_path, monkeypatch):
     home = tmp_path / "pystow-home"
     monkeypatch.setenv("PYSTOW_HOME", str(home))
     weights = home / "DECIMER-Segmentation_model" / ds.MODEL_FILENAME
-    record = SimpleNamespace(weights=weights, downloads=[], error=None)
+    record = SimpleNamespace(weights=weights, downloads=[], md5=None, error=None)
 
-    def fake_download(model_url, model_path, verbose=1):
+    def fake_download(model_url, model_path, verbose=1, md5=None):
         record.downloads.append(model_url)
+        record.md5 = md5
         if record.error is not None:
             raise record.error
         weights.parent.mkdir(parents=True, exist_ok=True)
@@ -331,6 +335,7 @@ def real_loader(tmp_path, monkeypatch):
 def test_first_use_downloads_missing_weights_once(real_loader):
     model = ds.get_model()
     assert real_loader.downloads == [ds.MODEL_DOWNLOAD_URL]
+    assert real_loader.md5 == "edd1e6e469cfff7efa6bf8c38441a529"  # Zenodo's MD5 of the weights
     assert model.weights == str(real_loader.weights)
 
     assert ds.get_model() is model
@@ -347,6 +352,65 @@ def test_existing_weights_are_used_without_network(real_loader):
 
     assert real_loader.downloads == []
     assert model.weights == str(real_loader.weights)
+
+
+def test_a_cut_weights_file_is_downloaded_again(real_loader):
+    """A weights file that a killed download of 1.7.2 or older cut short does not break every later run."""
+    real_loader.weights.parent.mkdir(parents=True)
+    real_loader.weights.write_bytes(b"cut")
+
+    model = ds.get_model()
+
+    assert real_loader.downloads == [ds.MODEL_DOWNLOAD_URL]
+    assert real_loader.weights.read_bytes() == b"placeholder"
+    assert model.weights == str(real_loader.weights)
+
+
+def test_a_cut_weights_file_that_another_process_removed_first_is_downloaded(real_loader, monkeypatch):
+    """Two processes that start together both find the cut file: the second removal must not fail."""
+    real_loader.weights.parent.mkdir(parents=True)
+    real_loader.weights.write_bytes(b"cut")
+    remove = os.remove
+
+    def removed_by_another_process(path):
+        remove(path)
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(ds.os, "remove", removed_by_another_process)
+    model = ds.get_model()
+
+    assert real_loader.downloads == [ds.MODEL_DOWNLOAD_URL]
+    assert model.weights == str(real_loader.weights)
+
+
+def test_a_cut_weights_file_removed_before_the_load_is_downloaded(real_loader, monkeypatch):
+    """Another process removes the cut file after this one saw it: the missing file counts as cut short too."""
+    real_loader.weights.parent.mkdir(parents=True)
+    real_loader.weights.write_bytes(b"cut")
+
+    class RemovedWhileBuilding(FakeMaskRCNN):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            real_loader.weights.unlink(missing_ok=True)
+
+    monkeypatch.setattr(ds.modellib, "MaskRCNN", RemovedWhileBuilding)
+    model = ds.get_model()
+
+    assert real_loader.downloads == [ds.MODEL_DOWNLOAD_URL]
+    assert model.weights == str(real_loader.weights)
+
+
+def test_a_complete_weights_file_that_fails_to_load_is_kept(real_loader, monkeypatch):
+    """Only a file shorter than the weights counts as cut short: a complete one is never deleted."""
+    monkeypatch.setattr(ds, "MODEL_SIZE", 3, raising=False)
+    real_loader.weights.parent.mkdir(parents=True)
+    real_loader.weights.write_bytes(b"cut")
+
+    with pytest.raises(OSError, match="truncated file"):
+        ds.get_model()
+
+    assert real_loader.downloads == []
+    assert real_loader.weights.read_bytes() == b"cut"
 
 
 def test_pystow_home_set_after_import_is_respected(real_loader, tmp_path, monkeypatch):

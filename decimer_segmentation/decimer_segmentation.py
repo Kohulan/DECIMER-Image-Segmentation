@@ -38,6 +38,7 @@ import numbers
 import queue
 from typing import List, Tuple, Union, Optional
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import argparse
@@ -60,6 +61,8 @@ MODEL_DOWNLOAD_URL = (
     "https://zenodo.org/record/10663579/files/mask_rcnn_molecule.h5?download=1"
 )
 MODEL_FILENAME = "mask_rcnn_molecule.h5"
+MODEL_MD5 = "edd1e6e469cfff7efa6bf8c38441a529"  # Zenodo's checksum and size (bytes) of MODEL_FILENAME
+MODEL_SIZE = 272650600
 
 # PDF pages are rendered at this resolution, by one of these libraries (pdf_backend).
 PDF_RENDER_DPI = 300
@@ -163,14 +166,30 @@ def _build_model(config) -> modellib.MaskRCNN:
         logger.debug(f"Some optimizer options not available: {e}")
 
     model_path = pystow.join("DECIMER-Segmentation_model")
+    weights_path = os.path.join(model_path, MODEL_FILENAME)
     logger.debug("Model path: %s", model_path)
-    if not os.path.exists(os.path.join(model_path, MODEL_FILENAME)):
+    if not os.path.exists(weights_path):
         logger.info("Downloading model weights...")
-        download_trained_weights(MODEL_DOWNLOAD_URL, str(model_path))
+        download_trained_weights(MODEL_DOWNLOAD_URL, str(model_path), md5=MODEL_MD5)
         logger.info("Successfully downloaded the segmentation model weights!")
 
     model = modellib.MaskRCNN(mode="inference", model_dir=".", config=_own_copy(config))
-    model.load_weights(os.path.join(model_path, MODEL_FILENAME), by_name=True)
+    try:
+        model.load_weights(weights_path, by_name=True)
+    except OSError:
+        # Up to 1.7.2 a killed download left a weights file cut short. Only a file shorter than the weights is
+        # replaced: a complete file that does not load is kept, and the error is raised.
+        try:
+            complete = os.path.getsize(weights_path) >= MODEL_SIZE
+        except FileNotFoundError:  # another process removed the cut file after this one saw it
+            complete = False
+        if complete:
+            raise
+        logger.warning("The weights file %s is cut short; downloading it again.", weights_path)
+        with contextlib.suppress(FileNotFoundError):  # another process that started together removed it first
+            os.remove(weights_path)
+        download_trained_weights(MODEL_DOWNLOAD_URL, str(model_path), md5=MODEL_MD5)
+        model.load_weights(weights_path, by_name=True)
 
     return model
 
@@ -258,24 +277,46 @@ def _warmup_model(model: modellib.MaskRCNN) -> None:
         logger.warning(f"Model warmup encountered issue: {e}")
 
 
-def download_trained_weights(model_url: str, model_path: str, verbose=1):
-    """This function downloads the trained modelto a given location.
-    If the model exists on the given location this function
-    will be skipped.
+def download_trained_weights(model_url: str, model_path: str, verbose=1, md5: Optional[str] = None) -> str:
+    """Download the trained weights from `model_url` to MODEL_FILENAME in the folder `model_path`, if not there yet.
+
+    The download goes to a temporary file in that folder, which gets the weights' name only when it is complete
+    and, if `md5` is given, has that checksum. So no process sees a half-written or wrong weights file: not another
+    process that loads the model at the same time, and not a later run after a killed download (that leaves only its
+    temporary file).
 
     Args:
-        model_url (str): trained model url for downloading.
-        model_path (str): model default path to download.
+        model_url (str): where to download the trained weights from.
+        model_path (str): the folder for the weights file.
+        verbose (int): 0 hides the progress bar.
+        md5 (str, optional): the MD5 checksum that the file must have, as hex digits.
 
     Returns:
-        path (str): downloaded model.
+        str: the path of the weights file.
     """
-    # Download trained models
-    if verbose > 0:
-        print("Downloading trained model to " + str(model_path))
-    model_path = pystow.ensure("DECIMER-Segmentation_model", url=model_url)
-    if verbose > 0:
-        print("... done downloading trained model!")
+    weights_path = os.path.join(model_path, MODEL_FILENAME)
+    if os.path.exists(weights_path):
+        return weights_path
+    partial_path = f"{weights_path}.{uuid.uuid4().hex}.part"
+    os.makedirs(model_path, exist_ok=True)
+    try:
+        pystow.utils.download(
+            model_url,
+            partial_path,
+            hexdigests={"md5": md5} if md5 else None,
+            progress_bar=verbose > 0,
+            tqdm_kwargs={"desc": f"Downloading {MODEL_FILENAME}"},
+        )
+        try:
+            os.replace(partial_path, weights_path)
+        except OSError:
+            # Windows cannot replace a file that another process has open: that process put the weights there first.
+            if not os.path.exists(weights_path):
+                raise
+    finally:
+        with contextlib.suppress(OSError):  # an error here must not hide the error that ended the download
+            os.remove(partial_path)
+    return weights_path
 
 
 def __getattr__(name: str):

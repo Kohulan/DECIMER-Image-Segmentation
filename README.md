@@ -362,6 +362,18 @@ The validation data and the analysis are in [`Validation/`](https://github.com/K
 
 ## Upgrade notes
 
+**Changed in 1.7.3:**
+
+- The weights download goes to a temporary file. The file gets the name `mask_rcnn_molecule.h5` only when it is complete
+  and has Zenodo's checksum. Another process that loads the model at the same time, or a later run after a killed
+  download, no longer reads a half-written file.
+- A weights file that a killed download of 1.7.2 or older cut short is downloaded again. Only a file shorter than the
+  weights is replaced: a complete file that does not load is kept, and the error is raised.
+- `download_trained_weights(model_url, model_path)`: `model_path` is the folder of the weights file (before, the
+  function ignored it and used the pystow folder). It skips the download if the file is there, returns the file's path
+  and prints nothing; `verbose=0` hides the progress bar.
+- pystow 0.5 or newer is needed.
+
 **Changed in 1.7.2:**
 
 - pip installs NumPy below 2.6. NumPy 2.6.0 breaks `import tensorflow` on TensorFlow 2.20 to 2.22.1, so a new install

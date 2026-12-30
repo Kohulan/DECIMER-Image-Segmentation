@@ -40,7 +40,7 @@ setuptools.setup(
         "opencv-python",
         "matplotlib",
         "scipy",
-        "pystow",
+        "pystow>=0.5",  # download() with progress_bar and tqdm_kwargs
         # Reads PDF files (Apache-2.0 / BSD-3-Clause); 4.30 to 5.x are tested.
         "pypdfium2>=4.30.0,<6",
     ],

@@ -6,7 +6,7 @@ tensorflow>=2.12.0,<2.23
 # NumPy 2.6.0 breaks `import tensorflow` (TensorFlow 2.20 to 2.22.1)
 numpy>=1.22,<2.6
 scipy
-pystow
+pystow>=0.5
 
 # Image processing libraries
 scikit-image>=0.2.0
