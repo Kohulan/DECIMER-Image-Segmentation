@@ -182,7 +182,8 @@ def _build_model(config) -> modellib.MaskRCNN:
         if os.path.getsize(weights_path) >= MODEL_SIZE:
             raise
         logger.warning("The weights file %s is cut short; downloading it again.", weights_path)
-        os.remove(weights_path)
+        with contextlib.suppress(FileNotFoundError):  # another process that started together removed it first
+            os.remove(weights_path)
         download_trained_weights(MODEL_DOWNLOAD_URL, str(model_path), md5=MODEL_MD5)
         model.load_weights(weights_path, by_name=True)
 
