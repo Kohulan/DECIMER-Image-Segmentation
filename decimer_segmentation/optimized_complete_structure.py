@@ -240,6 +240,11 @@ def _create_exclusion_mask(
     return exclusion_mask
 
 
+# OpenCV 5 opens with long line kernels fast; OpenCV 4 takes about a second a page. There the line masks are
+# counted (_open_line), which gives the same masks.
+_COUNT_LINES = int(cv2.__version__.split(".")[0]) < 5
+
+
 def _detect_horizontal_vertical_lines(
     image: np.ndarray, max_depiction_size: Tuple[int, int]
 ) -> np.ndarray:
@@ -276,11 +281,6 @@ def _detect_horizontal_vertical_lines(
 
     # Combine and return as boolean
     return (horizontal_mask > 127) | (vertical_mask > 127)
-
-
-# OpenCV 5 opens with long line kernels fast; OpenCV 4 takes about a second a page. There the line masks are
-# counted (_open_line), which gives the same masks.
-_COUNT_LINES = int(cv2.__version__.split(".")[0]) < 5
 
 
 def _open_line(image: np.ndarray, length: int, horizontal: bool) -> np.ndarray:

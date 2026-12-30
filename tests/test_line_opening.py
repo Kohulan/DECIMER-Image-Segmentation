@@ -116,6 +116,11 @@ def test_open_line_runs_row_filters_only(monkeypatch):
     assert all(height == 1 for _, height in kernel_sizes), kernel_sizes
 
 
+def test_lines_are_counted_on_opencv_4_only():
+    """OpenCV 4 opens with long line kernels slowly, so only there the package counts. OpenCV 5 opens on its own."""
+    assert ocs._COUNT_LINES == cv2.__version__.startswith("4.")
+
+
 def test_line_detection_uses_the_switch(monkeypatch):
     """With the switch on, the line masks come from _open_line (2 calls); off, from OpenCV (0 calls). Same mask."""
     rng = np.random.default_rng(1)
