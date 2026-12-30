@@ -32,7 +32,9 @@ setuptools.setup(
     license="MIT",
     install_requires=[
         TENSORFLOW,
-        "numpy>=1.22",
+        # NumPy 2.6.0 breaks `import tensorflow` (TensorFlow 2.20 to 2.22.1). Raise the cap when a
+        # TensorFlow that imports with NumPy 2.6 is out.
+        "numpy>=1.22,<2.6",
         "scikit-image>=0.2.0",
         "pillow",
         "opencv-python",
