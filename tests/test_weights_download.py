@@ -4,6 +4,7 @@ The loader takes any file with the weights' name as complete. A half-written one
 model at the same time fail ("truncated file"), and after a killed download every later run fails the same way.
 """
 
+import hashlib
 import http.server
 import os
 import stat
@@ -11,6 +12,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import pystow
 import pytest
 
 from decimer_segmentation import decimer_segmentation as ds
@@ -88,3 +90,60 @@ def test_a_failed_rename_leaves_no_temporary_file(server, monkeypatch):
         ds.download_trained_weights(f"{server.url}/{ds.MODEL_FILENAME}", str(server.folder), verbose=0)
 
     assert os.listdir(server.folder) == []
+
+
+def test_weights_put_in_place_by_another_process_win_over_a_failed_rename(server, monkeypatch):
+    """Windows cannot replace a file that another process has open: that process downloaded the weights first."""
+    (server.folder / ds.MODEL_FILENAME).write_bytes(b"weights of the other process")
+
+    def refuse(source, target):
+        raise PermissionError(target)
+
+    monkeypatch.setattr(ds.os, "replace", refuse)
+    path = ds.download_trained_weights(f"{server.url}/{ds.MODEL_FILENAME}", str(server.folder), verbose=0)
+
+    assert path == str(server.folder / ds.MODEL_FILENAME)
+    assert (server.folder / ds.MODEL_FILENAME).read_bytes() == b"weights of the other process"
+    assert os.listdir(server.folder) == [ds.MODEL_FILENAME]
+
+
+def test_a_download_with_the_wrong_checksum_leaves_no_file(server):
+    """A wrong body (for example a login page sent with status 200) never becomes the weights."""
+    with pytest.raises(pystow.utils.HexDigestError):
+        ds.download_trained_weights(f"{server.url}/{ds.MODEL_FILENAME}", str(server.folder), verbose=0, md5="0" * 32)
+
+    assert os.listdir(server.folder) == []
+
+
+def test_a_download_with_the_right_checksum_is_kept(server):
+    md5 = hashlib.md5(PAYLOAD).hexdigest()
+    path = ds.download_trained_weights(f"{server.url}/{ds.MODEL_FILENAME}", str(server.folder), verbose=0, md5=md5)
+
+    assert (server.folder / ds.MODEL_FILENAME).read_bytes() == PAYLOAD
+    assert path == str(server.folder / ds.MODEL_FILENAME)
+
+
+def test_a_cleanup_error_does_not_hide_the_download_error(server, monkeypatch):
+    def refuse(path):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(ds.os, "remove", refuse)
+    with pytest.raises(Exception) as raised:
+        ds.download_trained_weights(f"{server.url}/missing/{ds.MODEL_FILENAME}", str(server.folder), verbose=0)
+
+    assert not isinstance(raised.value, PermissionError)
+
+
+def test_the_download_prints_nothing_and_names_the_weights_in_its_progress_bar(server, capsys):
+    ds.download_trained_weights(f"{server.url}/{ds.MODEL_FILENAME}", str(server.folder), verbose=1)
+    out, err = capsys.readouterr()
+
+    assert out == ""  # the package only logs
+    assert f"Downloading {ds.MODEL_FILENAME}:" in err or f"Downloading {ds.MODEL_FILENAME} " in err
+    assert ".part" not in err
+
+
+def test_verbose_0_shows_no_progress_bar(server, capsys):
+    ds.download_trained_weights(f"{server.url}/{ds.MODEL_FILENAME}", str(server.folder), verbose=0)
+
+    assert capsys.readouterr() == ("", "")

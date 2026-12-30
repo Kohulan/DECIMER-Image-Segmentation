@@ -61,6 +61,7 @@ MODEL_DOWNLOAD_URL = (
     "https://zenodo.org/record/10663579/files/mask_rcnn_molecule.h5?download=1"
 )
 MODEL_FILENAME = "mask_rcnn_molecule.h5"
+MODEL_MD5 = "edd1e6e469cfff7efa6bf8c38441a529"  # Zenodo's checksum of MODEL_FILENAME
 
 # PDF pages are rendered at this resolution, by one of these libraries (pdf_backend).
 PDF_RENDER_DPI = 300
@@ -167,7 +168,7 @@ def _build_model(config) -> modellib.MaskRCNN:
     logger.debug("Model path: %s", model_path)
     if not os.path.exists(os.path.join(model_path, MODEL_FILENAME)):
         logger.info("Downloading model weights...")
-        download_trained_weights(MODEL_DOWNLOAD_URL, str(model_path))
+        download_trained_weights(MODEL_DOWNLOAD_URL, str(model_path), md5=MODEL_MD5)
         logger.info("Successfully downloaded the segmentation model weights!")
 
     model = modellib.MaskRCNN(mode="inference", model_dir=".", config=_own_copy(config))
@@ -259,33 +260,43 @@ def _warmup_model(model: modellib.MaskRCNN) -> None:
         logger.warning(f"Model warmup encountered issue: {e}")
 
 
-def download_trained_weights(model_url: str, model_path: str, verbose=1) -> str:
+def download_trained_weights(model_url: str, model_path: str, verbose=1, md5: Optional[str] = None) -> str:
     """Download the trained weights from `model_url` to MODEL_FILENAME in the folder `model_path`.
 
-    The download goes to a temporary file in that folder, which gets the weights' name only when it is complete.
-    So no process sees a half-written weights file: not another process that loads the model at the same time,
-    and not a later run after a killed download (that leaves only its temporary file).
+    The download goes to a temporary file in that folder, which gets the weights' name only when it is complete
+    and, if `md5` is given, has that checksum. So no process sees a half-written or wrong weights file: not another
+    process that loads the model at the same time, and not a later run after a killed download (that leaves only its
+    temporary file).
 
     Args:
         model_url (str): where to download the trained weights from.
         model_path (str): the folder for the weights file.
+        verbose (int): 0 hides the progress bar.
+        md5 (str, optional): the MD5 checksum that the file must have, as hex digits.
 
     Returns:
         str: the path of the weights file.
     """
     weights_path = os.path.join(model_path, MODEL_FILENAME)
     partial_path = f"{weights_path}.{uuid.uuid4().hex}.part"
-    if verbose > 0:
-        print("Downloading trained model to " + str(model_path))
     os.makedirs(model_path, exist_ok=True)
     try:
-        pystow.utils.download(model_url, partial_path)
-        os.replace(partial_path, weights_path)
+        pystow.utils.download(
+            model_url,
+            partial_path,
+            hexdigests={"md5": md5} if md5 else None,
+            progress_bar=verbose > 0,
+            tqdm_kwargs={"desc": f"Downloading {MODEL_FILENAME}"},
+        )
+        try:
+            os.replace(partial_path, weights_path)
+        except OSError:
+            # Windows cannot replace a file that another process has open: that process put the weights there first.
+            if not os.path.exists(weights_path):
+                raise
     finally:
-        with contextlib.suppress(FileNotFoundError):
+        with contextlib.suppress(OSError):  # an error here must not hide the error that ended the download
             os.remove(partial_path)
-    if verbose > 0:
-        print("... done downloading trained model!")
     return weights_path
 
 

@@ -310,10 +310,11 @@ def real_loader(tmp_path, monkeypatch):
     home = tmp_path / "pystow-home"
     monkeypatch.setenv("PYSTOW_HOME", str(home))
     weights = home / "DECIMER-Segmentation_model" / ds.MODEL_FILENAME
-    record = SimpleNamespace(weights=weights, downloads=[], error=None)
+    record = SimpleNamespace(weights=weights, downloads=[], checksums=[], error=None)
 
-    def fake_download(model_url, model_path, verbose=1):
+    def fake_download(model_url, model_path, verbose=1, md5=None):
         record.downloads.append(model_url)
+        record.checksums.append(md5)
         if record.error is not None:
             raise record.error
         weights.parent.mkdir(parents=True, exist_ok=True)
@@ -331,6 +332,7 @@ def real_loader(tmp_path, monkeypatch):
 def test_first_use_downloads_missing_weights_once(real_loader):
     model = ds.get_model()
     assert real_loader.downloads == [ds.MODEL_DOWNLOAD_URL]
+    assert real_loader.checksums == ["edd1e6e469cfff7efa6bf8c38441a529"]  # Zenodo's MD5 of the weights
     assert model.weights == str(real_loader.weights)
 
     assert ds.get_model() is model

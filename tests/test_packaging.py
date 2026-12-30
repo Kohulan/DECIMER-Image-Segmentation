@@ -72,6 +72,14 @@ def test_requirements_txt_has_the_same_numpy_range(monkeypatch):
     assert numpy[0].specifier == requirements(run_setup(monkeypatch))["numpy"].specifier
 
 
+def test_pystow_has_the_download_options(monkeypatch):
+    """download_trained_weights() passes progress_bar and tqdm_kwargs, which pystow has from 0.5.0."""
+    specifier = requirements(run_setup(monkeypatch))["pystow"].specifier
+
+    assert "0.5.0" in specifier
+    assert "0.4.9" not in specifier
+
+
 def test_tests_are_not_packaged(monkeypatch):
     packages = run_setup(monkeypatch)["packages"]
 
