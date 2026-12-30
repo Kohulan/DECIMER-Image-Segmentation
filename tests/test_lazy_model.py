@@ -193,6 +193,17 @@ def test_app_logging_set_up_after_the_import_takes_effect(tmp_path):
     assert "app:hello" in result.stderr.splitlines()
 
 
+def test_import_keeps_the_users_warnings(tmp_path):
+    """The import adds no warning filter: a NumPy VisibleDeprecationWarning raised later is still shown."""
+    result = _run_python(
+        tmp_path,
+        "import decimer_segmentation\n"
+        "import warnings, numpy as np\n"
+        "warnings.warn('probe-warning', getattr(np, 'exceptions', np).VisibleDeprecationWarning)",
+    )
+    assert "probe-warning" in result.stderr
+
+
 @pytest.mark.requires_model
 def test_cli_prints_its_progress(tmp_path):
     """Run the real way (python -m), the command line still shows its info lines."""

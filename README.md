@@ -365,7 +365,10 @@ The validation data and the analysis are in [`Validation/`](https://github.com/K
 **Changed in 1.7.2:**
 
 - pip installs NumPy below 2.6. NumPy 2.6.0 breaks `import tensorflow` on TensorFlow 2.20 to 2.22.1, so a new install
-  of 1.7.1 on Python 3.12 or 3.13 did not import. The cap goes away when a TensorFlow that works with NumPy 2.6 is out.
+  of 1.7.1 on Python 3.12 or newer did not import. The cap goes away when a TensorFlow that works with NumPy 2.6 is out.
+- `import decimer_segmentation` no longer hides NumPy's `VisibleDeprecationWarning` in your whole program. Before, it
+  added a warning filter that ignored this warning everywhere. The package's own code does not cause this warning, so it
+  prints no new warnings.
 
 **Changed in 1.7.1:**
 
@@ -374,7 +377,7 @@ The validation data and the analysis are in [`Validation/`](https://github.com/K
   autotuning is TensorFlow's own default.
 - `import decimer_segmentation` no longer calls `logging.basicConfig()`. Your application's logging setup now works even
   if it runs after the import. Without a logging setup, the package's info lines ("Warming up model...") are not shown;
-  warnings still are. The command line prints its progress as before.
+  warnings still are, as the message text only. The command line prints its progress as before.
 
 **Changed in 1.7.0 (upgrading needs no code change, unless you call `set_inference_config()`: see below):**
 

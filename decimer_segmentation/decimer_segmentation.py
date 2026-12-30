@@ -9,7 +9,6 @@ Optimized for production performance 2024
 Performance Optimizations Applied:
 - Model warmup to eliminate cold-start latency
 - Reduced proposal count (POST_NMS_ROIS_INFERENCE: 1000→500)
-- cuDNN autotuning for GPU operations (TensorFlow's own default)
 - TensorFlow graph optimizations
 
 Importing this module does not download or load the model. get_model() does that
