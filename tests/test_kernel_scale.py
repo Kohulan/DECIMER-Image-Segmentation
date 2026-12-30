@@ -53,6 +53,31 @@ def test_a_label_beyond_the_width_kernel_is_joined_on_a_small_image(width, scale
     assert expanded[:, :, 0][ink].all(), "the label is not in the expanded mask"
 
 
+def test_thicker_slanted_bonds_set_the_line_width():
+    """As in a crop scaled up 2x: level bonds 6 px wide, slanted bonds 8 px wide (smoothed edges), and a label
+    14 px after the end of a level bond. Only a kernel from the thicker bonds (16) joins it; the median line
+    width (6, kernel 12) does not."""
+    image = np.full((900, 1720, 3), 255, np.uint8)
+    image[450:456, 200:1000] = 0  # a level bond, 800 px long
+    yy, xx = np.mgrid[0:900, 0:1720]
+    for degrees in (-30, 30):  # two slanted bonds, 400 px long
+        angle = np.deg2rad(degrees)
+        along = (xx - 200) * np.cos(angle) + (yy - 453) * np.sin(angle)
+        across = np.abs((yy - 453) * np.cos(angle) - (xx - 200) * np.sin(angle))
+        image[(across < 4) & (along >= 0) & (along <= 400)] = 0
+    x = 1014  # the "H"
+    image[410:496, x:x + 6] = 0
+    image[410:496, x + 40:x + 46] = 0
+    image[450:456, x:x + 46] = 0
+    mask = np.zeros(image.shape[:2], bool)
+    mask[200:700, 150:1001] = True
+
+    expanded, _ = expand(image, mask)
+
+    assert expanded.shape[2] == 1
+    assert expanded[:, :, 0][image.min(axis=2) < 128].all(), "the label is not in the expanded mask"
+
+
 def test_a_page_keeps_the_kernel_of_its_width():
     image, mask = drawing(2481)  # a 300 dpi A4 page: width // 185 = 13, twice the line width = 8
 
@@ -140,3 +165,18 @@ def test_the_box_edge_counts_as_background():
     line = np.ones((4, 100), bool)  # a mask that is exactly a 4 px line: its box holds only ink
 
     assert ocs._line_width(line) == 4
+
+
+def test_a_few_filled_wedges_do_not_count():
+    ink = np.zeros((500, 900), bool)
+    for i in range(20):  # 20 bonds 4 px wide and 60 px long, level and upright
+        y, x = 40 + (i // 5) * 100, 40 + (i % 5) * 160
+        ink[y:y + 4, x:x + 60] = True
+        ink[y + 10:y + 70, x + 80:x + 84] = True
+    yy, xx = np.mgrid[0:500, 0:900]
+    for j in range(3):  # 3 filled wedges: from a tip to a base 16 px wide over 60 px
+        tip_x, tip_y = 100 + j * 250, 460
+        along = xx - tip_x
+        ink |= (along >= 0) & (along <= 60) & (np.abs(yy - tip_y) <= along * 8 / 60)
+
+    assert ocs._line_width(ink) == 4

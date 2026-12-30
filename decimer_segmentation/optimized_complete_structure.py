@@ -212,17 +212,19 @@ def _blur_factor(width: int, binarized: np.ndarray, items: list) -> int:
 
 
 def _line_width(ink: np.ndarray) -> float:
-    """Width of the lines of `ink` across the lines, at any angle; 0.0 without ink.
+    """Width of the thicker lines of `ink`, measured across the lines at any angle; 0.0 without ink.
 
-    Twice the median distance to the background on the middle lines of the ink (the pixels where the
-    distance has a local maximum): exact for lines an even number of pixels wide, one pixel more for odd.
+    Twice the distance to the background on the middle lines of the ink (the pixels where the distance has
+    a local maximum), at the 85th percentile: exact for lines an even number of pixels wide, one pixel more
+    for odd. A drawing's bonds are often thicker than its letters, and slanted bonds with smoothed edges
+    thicker than level ones; the kernel must follow the bonds. A few filled wedges do not count.
     """
     if not ink.any():
         return 0.0
     ink = np.pad(ink, 1)  # pixels outside the box count as background
     distance = cv2.distanceTransform(ink.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
     middle = ink & (distance >= cv2.dilate(distance, np.ones((3, 3), np.uint8)))
-    return float(2 * np.median(distance[middle]))
+    return float(2 * np.percentile(distance[middle], 85))
 
 
 def _create_exclusion_mask(
