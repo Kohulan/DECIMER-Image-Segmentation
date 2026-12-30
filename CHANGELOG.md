@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.3](https://github.com/Kohulan/DECIMER-Image-Segmentation/compare/v1.7.2...v1.7.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* the weights download never leaves a half-written weights file ([#161](https://github.com/Kohulan/DECIMER-Image-Segmentation/issues/161)) ([6a9df28](https://github.com/Kohulan/DECIMER-Image-Segmentation/commit/6a9df284501e049bc6f8c3cc33ce09e4fcf3e3b3))
+
 ## [1.7.2](https://github.com/Kohulan/DECIMER-Image-Segmentation/compare/v1.7.1...v1.7.2) (2026-12-30)
 
 
