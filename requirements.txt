@@ -3,7 +3,8 @@
 # Core machine learning and deep learning frameworks
 # Keras 2 (TF 2.12-2.15) and Keras 3 (TF 2.16+); the limit is the newest tested TensorFlow
 tensorflow>=2.12.0,<2.23
-numpy>=1.22
+# NumPy 2.6.0 breaks `import tensorflow` (TensorFlow 2.20 to 2.22.1)
+numpy>=1.22,<2.6
 scipy
 pystow
 

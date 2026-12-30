@@ -54,11 +54,22 @@ def test_unused_dependencies_are_gone(monkeypatch):
     assert not {"numba", "ipython", "requests"} & set(required)
 
 
-def test_numpy_minimum(monkeypatch):
+def test_numpy_range(monkeypatch):
+    """NumPy 1.22 and newer, but below 2.6: NumPy 2.6.0 breaks `import tensorflow` (TF 2.20 to 2.22.1)."""
     specifier = requirements(run_setup(monkeypatch))["numpy"].specifier
 
     assert "1.22.0" in specifier
     assert "1.21.9" not in specifier
+    assert "2.5.5" in specifier
+    assert "2.6.0" not in specifier
+
+
+def test_requirements_txt_has_the_same_numpy_range(monkeypatch):
+    lines = [line.strip() for line in (REPO_ROOT / "requirements.txt").read_text().splitlines()]
+    numpy = [Requirement(line) for line in lines if line.startswith("numpy")]
+
+    assert len(numpy) == 1
+    assert numpy[0].specifier == requirements(run_setup(monkeypatch))["numpy"].specifier
 
 
 def test_tests_are_not_packaged(monkeypatch):

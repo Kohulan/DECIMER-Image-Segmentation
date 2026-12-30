@@ -56,7 +56,7 @@ pip install decimer-segmentation
 |---|---|
 | Python | 3.10 to 3.14 |
 | TensorFlow | 2.12 to 2.22 (Keras 2 up to TensorFlow 2.15, Keras 3 from TensorFlow 2.16) |
-| NumPy | 1 and 2 |
+| NumPy | 1.22 to 2.5 (NumPy 2.6.0 breaks `import tensorflow` on TensorFlow 2.20 to 2.22.1) |
 | OpenCV | 4 and 5 |
 
 The package works with the TensorFlow that you already have in that range; pip does not change it. A plain
@@ -361,6 +361,11 @@ package downloads).
 The validation data and the analysis are in [`Validation/`](https://github.com/Kohulan/DECIMER-Image-Segmentation/tree/master/Validation).
 
 ## Upgrade notes
+
+**Changed in 1.7.2:**
+
+- pip installs NumPy below 2.6. NumPy 2.6.0 breaks `import tensorflow` on TensorFlow 2.20 to 2.22.1, so a new install
+  of 1.7.1 on Python 3.12 or 3.13 did not import. The cap goes away when a TensorFlow that works with NumPy 2.6 is out.
 
 **Changed in 1.7.1:**
 
