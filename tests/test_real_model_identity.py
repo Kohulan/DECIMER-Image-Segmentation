@@ -7,7 +7,7 @@ The other identity tests use synthetic masks; these use the model's own masks.
 import pypdfium2 as pdfium
 import pytest
 
-from decimer_segmentation import decimer_segmentation as ds
+from decimer_segmentation import decimer_segmentation as ds, optimized_complete_structure as ocs
 from tests import oracle_postprocess as oracle
 from tests.golden import REPO_ROOT, golden_pages
 from tests.helpers import assert_same_segments
@@ -25,8 +25,12 @@ def pages():
 
 @pytest.mark.parametrize("expand", [True, False])
 @pytest.mark.parametrize("page", ["blank", "caffeine", "test_page_p001"])
-def test_real_detections_match_1_7_0(pages, page, expand):
+def test_real_detections_match_1_7_0(pages, page, expand, monkeypatch):
     image = pages[page]
+    if page == "caffeine":
+        # 1427 px wide for 4 px bonds: since 1.7.4 its kernel is 8, not 7 (tests/test_kernel_scale.py), and each
+        # box grows by 1 px at the bottom and right; the comparison with 1.7.0 uses the kernel rule of 1.7.0
+        monkeypatch.setattr(ocs, "_blur_factor", lambda width, binarized, items: max(2, width // 185))
     expected = oracle.oracle_segment(image, ds.get_model().detect([image])[0], expand)
 
     actual = ds.segment_chemical_structures(image, expand=expand, return_bboxes=True)
