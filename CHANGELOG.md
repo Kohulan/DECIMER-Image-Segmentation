@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.7.2](https://github.com/Kohulan/DECIMER-Image-Segmentation/compare/v1.7.1...v1.7.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* cap NumPy below 2.6, which breaks import tensorflow ([9053c9d](https://github.com/Kohulan/DECIMER-Image-Segmentation/commit/9053c9d1556428edec0cca6c93b261114f7345af))
+* the import no longer hides NumPy's VisibleDeprecationWarning ([60de825](https://github.com/Kohulan/DECIMER-Image-Segmentation/commit/60de82569a391bf20f659b2cd3ca3766b0f78a06))
+
+
+### Documentation
+
+* module docstring and README wording after 1.7.1 ([eff7cbe](https://github.com/Kohulan/DECIMER-Image-Segmentation/commit/eff7cbe0e1fdb4ffe3fb0e1ee73e719d43ab2346))
+* the NumPy 2.6 break hit Python 3.12 and newer ([08bbb02](https://github.com/Kohulan/DECIMER-Image-Segmentation/commit/08bbb02e750ad47a51759f0a4f83c0bf5d4c0d10))
+
 ## [1.7.1](https://github.com/Kohulan/DECIMER-Image-Segmentation/compare/v1.7.0...v1.7.1) (2026-12-10)
 
 

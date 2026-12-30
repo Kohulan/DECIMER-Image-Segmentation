@@ -19,7 +19,7 @@ long_description = long_description.replace(
 
 setuptools.setup(
     name="decimer_segmentation",
-    version="1.7.1",
+    version="1.7.2",
     author="Kohulan Rajan",
     author_email="kohulan.rajan@uni-jena.de",
     maintainer="Kohulan Rajan",
