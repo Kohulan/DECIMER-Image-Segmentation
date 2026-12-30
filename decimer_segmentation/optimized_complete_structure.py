@@ -13,13 +13,6 @@ from __future__ import annotations
 import cv2
 import numpy as np
 from typing import List, Tuple
-import warnings
-
-# Suppress warnings for cleaner output
-# np.exceptions exists from NumPy 1.25; NumPy 2 has the warning only there.
-warnings.filterwarnings(
-    "ignore", category=getattr(np, "exceptions", np).VisibleDeprecationWarning
-)
 
 
 def complete_structure_mask(

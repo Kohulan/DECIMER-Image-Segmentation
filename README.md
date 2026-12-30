@@ -362,6 +362,12 @@ The validation data and the analysis are in [`Validation/`](https://github.com/K
 
 ## Upgrade notes
 
+**Changed in 1.7.2:**
+
+- `import decimer_segmentation` no longer hides NumPy's `VisibleDeprecationWarning` in your whole program. Before, it
+  added a warning filter that ignored this warning everywhere. The package's own code does not cause this warning, so it
+  prints no new warnings.
+
 **Changed in 1.7.1:**
 
 - `import decimer_segmentation` keeps your own `TF_CPP_MIN_LOG_LEVEL` and `TF_CUDNN_USE_AUTOTUNE`. Before, it set them to
