@@ -383,6 +383,23 @@ def test_a_cut_weights_file_that_another_process_removed_first_is_downloaded(rea
     assert model.weights == str(real_loader.weights)
 
 
+def test_a_cut_weights_file_removed_before_the_load_is_downloaded(real_loader, monkeypatch):
+    """Another process removes the cut file after this one saw it: the missing file counts as cut short too."""
+    real_loader.weights.parent.mkdir(parents=True)
+    real_loader.weights.write_bytes(b"cut")
+
+    class RemovedWhileBuilding(FakeMaskRCNN):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            real_loader.weights.unlink(missing_ok=True)
+
+    monkeypatch.setattr(ds.modellib, "MaskRCNN", RemovedWhileBuilding)
+    model = ds.get_model()
+
+    assert real_loader.downloads == [ds.MODEL_DOWNLOAD_URL]
+    assert model.weights == str(real_loader.weights)
+
+
 def test_a_complete_weights_file_that_fails_to_load_is_kept(real_loader, monkeypatch):
     """Only a file shorter than the weights counts as cut short: a complete one is never deleted."""
     monkeypatch.setattr(ds, "MODEL_SIZE", 3, raising=False)

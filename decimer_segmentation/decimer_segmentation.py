@@ -179,7 +179,11 @@ def _build_model(config) -> modellib.MaskRCNN:
     except OSError:
         # Up to 1.7.2 a killed download left a weights file cut short. Only a file shorter than the weights is
         # replaced: a complete file that does not load is kept, and the error is raised.
-        if os.path.getsize(weights_path) >= MODEL_SIZE:
+        try:
+            complete = os.path.getsize(weights_path) >= MODEL_SIZE
+        except FileNotFoundError:  # another process removed the cut file after this one saw it
+            complete = False
+        if complete:
             raise
         logger.warning("The weights file %s is cut short; downloading it again.", weights_path)
         with contextlib.suppress(FileNotFoundError):  # another process that started together removed it first
